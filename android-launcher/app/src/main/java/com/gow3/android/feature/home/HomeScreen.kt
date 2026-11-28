@@ -60,6 +60,7 @@ internal fun HomeScreen(
     var iniValues by remember { mutableStateOf(loadIni(context)) }
     var gameDir by remember(pkgGeneration) { mutableStateOf(currentGameDir(context)) }
     var updateDir by remember(pkgGeneration) { mutableStateOf(currentUpdateDir(context)) }
+    var aotUnits by remember { mutableStateOf(readAotReadyUnits(context)) }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -67,6 +68,7 @@ internal fun HomeScreen(
             if (event == Lifecycle.Event.ON_RESUME) {
                 gameDir = currentGameDir(context)
                 updateDir = currentUpdateDir(context)
+                aotUnits = readAotReadyUnits(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -109,6 +111,52 @@ internal fun HomeScreen(
                 Switch(checked = iniValues["swap_rb"] == "1", onCheckedChange = { save("swap_rb", if (it) "1" else "0") })
             }
             Text(stringResource(R.string.home_swap_rb_hint), color = LauncherColors.textMuted, fontSize = 12.sp)
+        }
+        if (isBionic) {
+            Spacer(Modifier.height(12.dp))
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(LauncherColors.navSurface)
+                    .border(BorderStroke(1.dp, LauncherColors.gold.copy(alpha = 0.25f)), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(stringResource(R.string.home_cpu_aot), color = LauncherColors.textPrimary, modifier = Modifier.weight(1f))
+                    Switch(checked = iniValues["cpu_aot"] != "0", onCheckedChange = { save("cpu_aot", if (it) "1" else "0") })
+                }
+                Text(stringResource(R.string.home_cpu_aot_hint), color = LauncherColors.textMuted, fontSize = 12.sp)
+                Spacer(Modifier.height(6.dp))
+                val units = aotUnits
+                Text(
+                    text = if (units != null) stringResource(R.string.home_cpu_aot_ready_fmt, units)
+                    else stringResource(R.string.home_cpu_aot_pending),
+                    color = if (units != null) LauncherColors.gold else LauncherColors.textMuted,
+                    fontSize = 12.sp,
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = stringResource(R.string.home_cpu_aot_clear),
+                    color = LauncherColors.textPrimary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(LauncherColors.backgroundBottom)
+                        .border(BorderStroke(1.dp, LauncherColors.gold.copy(alpha = 0.45f)), RoundedCornerShape(8.dp))
+                        .clickable {
+                            clearAotCache(context)
+                            aotUnits = readAotReadyUnits(context)
+                            Toast.makeText(context, context.getString(R.string.home_cpu_aot_cleared), Toast.LENGTH_SHORT).show()
+                        }
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                )
+            }
         }
         Spacer(Modifier.height(12.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -154,6 +202,24 @@ private fun currentGameDir(context: Context): String? =
 
 private fun currentUpdateDir(context: Context): String? =
     context.getSharedPreferences("gow3", Context.MODE_PRIVATE).getString("update_dir", null)
+
+private fun readAotReadyUnits(context: Context): Int? {
+    val report = File(context.filesDir, "gow3port/aot/aot-report.json")
+    val so = File(context.filesDir, "gow3port/aot/libgow2018aot.so")
+    if (!report.isFile || !so.isFile || so.length() < 4096) return null
+    return try {
+        val doc = org.json.JSONObject(report.readText())
+        if (doc.optString("status") != "aarch64_generated_native_ready") null
+        else doc.optInt("unit_count", 0).takeIf { it > 0 }
+    } catch (_: Exception) {
+        null
+    }
+}
+
+private fun clearAotCache(context: Context) {
+    File(context.filesDir, "gow3port/aot").deleteRecursively()
+    File(context.filesDir, "gow3port/logs/aot-misses.log").delete()
+}
 
 @Composable
 private fun LaunchButton(onClick: () -> Unit) {

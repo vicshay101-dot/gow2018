@@ -198,6 +198,38 @@ printf '%s\n' "{\"title_id\":\"${GOW3_GAME_TITLE:-unknown}\",\"app_version\":\"$
     --game-dir "$game" --patches-dir "${GOW3_PATCHES_DIR:-$base/patches}" \
     --patches-config "${GOW3_PATCHES_CONFIG:-$base/patches.json}"
 
+aot_cpu_dir="$runtime/lib-aot"
+aot_compiler="$runtime/aot-compiler/bin/libbbrecomp.so"
+aot_bundle="$runtime/aot-compiler/bundle"
+aot_ini=$(setting cpu_aot || true)
+aot_enabled=${GOW3_AOT:-${aot_ini:-1}}
+[ -e /sdcard/Download/gow2018_no_aot ] && aot_enabled=0
+if [ "$aot_enabled" = "1" ] && [ -f "$aot_cpu_dir/libgow3cpu.so" ] && [ -x "$aot_compiler" ] && [ -d "$aot_bundle" ]; then
+    aot_dir="$base/aot"
+    mkdir -p "$aot_dir"
+    echo "AOT_PROGRESS: Verificando recompilacao ARM64 AOT..."
+    if "$python" "$base/scripts/aot_local.py" \
+        --game "$game" \
+        --boot "$out/boot-linked.bin" \
+        --patches "$out/patches.bin" \
+        --out "$aot_dir" \
+        --compiler "$aot_compiler" \
+        --bundle-dir "$aot_bundle" \
+        --misses "$base/logs/aot-misses.log" \
+        --opt "${GOW3_AOT_OPT:--O1}"; then
+        if [ -f "$aot_dir/libgow2018aot.so" ]; then
+            export LD_LIBRARY_PATH="$aot_cpu_dir:$LD_LIBRARY_PATH"
+            export BB_AOT="$aot_dir/libgow2018aot.so"
+            export BB_AOT_MISS_LOG="$base/logs/aot-misses.log"
+            export GOW3_AOT_ACTIVE=1
+            echo "AOT_PROGRESS: Iniciando jogo em ARM64 nativo (AOT)..."
+        fi
+    else
+        echo "AOT: compilacao falhou ou incompleta; usando FEX JIT como fallback." >&2
+        echo "AOT_PROGRESS: Fallback para FEX JIT..."
+    fi
+fi
+
 cd "$base"
 game_name="God of War (2018) [CUSA07408]"
 [ "${GOW3_GAME_TITLE:-}" = "CUSA01715" ] && game_name="God of War III"
