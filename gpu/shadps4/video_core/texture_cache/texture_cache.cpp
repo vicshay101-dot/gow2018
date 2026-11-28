@@ -1,11 +1,13 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <atomic>
 #include <xxhash.h>
 #include "video_core/amdgpu/liverpool.h"
 
 #include "gow3_toggles.h"
 #include "common/assert.h"
+#include "common/logging/log.h"
 #include "common/debug.h"
 #include "common/div_ceil.h"
 #include "common/hash.h"
@@ -1052,9 +1054,18 @@ ImageId TextureCache::ExpandImage(const ImageInfo& info, ImageId image_id) {
 
 ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_fmt) {
     const auto& info = desc.info;
-    ASSERT(info.guest_address != 0);
-
     std::scoped_lock lock{mutex};
+
+    // A zeroed descriptor (unfilled slot or misread SRT entry) has no image at address 0.
+    // Reuse the last resolved image so the draw continues instead of stopping the game.
+    if (info.guest_address == 0) {
+        static std::atomic<u32> zero_addr_warnings{0};
+        if (zero_addr_warnings.fetch_add(1, std::memory_order_relaxed) < 16) {
+            LOG_WARNING(Render_Vulkan, "FindImage: zero guest address, reusing last image");
+        }
+        ASSERT(last_resolved_image);
+        return last_resolved_image;
+    }
 
     u64 key_hash = info.guest_address ^ info.guest_size << 17 ^ u64(info.pixel_format) << 40 ^
                    u64(info.size.width) << 24 ^ info.size.height ^ u64(desc.type) << 58 ^
@@ -1091,6 +1102,7 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_fmt) {
         if (cached.view_slice > 0) {
             desc.view_info.range.base.layer = cached.view_slice;
         }
+        last_resolved_image = cached.image_id;
         return cached.image_id;
     }
 
@@ -1254,6 +1266,7 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_fmt) {
         .view_mip = view_mip,
         .view_slice = view_slice,
     };
+    last_resolved_image = image_id;
     return image_id;
 }
 

@@ -555,6 +555,7 @@ private:
     void RetireReadbacks();
     PageTable page_table;
     std::mutex mutex;
+    ImageId last_resolved_image{};
     /// gow3 (#138): under `mutex`. GPU-modified images hold the written data themselves.
     void ApplyBackingWrites();
     std::mutex backing_writes_mutex;

@@ -216,7 +216,7 @@ if [ "$aot_enabled" = "1" ] && [ -f "$aot_cpu_dir/libgow3cpu.so" ] && [ -x "$aot
         --compiler "$aot_compiler" \
         --bundle-dir "$aot_bundle" \
         --misses "$base/logs/aot-misses.log" \
-        --opt "${GOW3_AOT_OPT:--O1}"; then
+        --opt="${GOW3_AOT_OPT:--O1}"; then
         if [ -f "$aot_dir/libgow2018aot.so" ]; then
             export LD_LIBRARY_PATH="$aot_cpu_dir:$LD_LIBRARY_PATH"
             export BB_AOT="$aot_dir/libgow2018aot.so"
