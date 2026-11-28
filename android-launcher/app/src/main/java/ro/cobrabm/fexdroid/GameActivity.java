@@ -740,7 +740,22 @@ public final class GameActivity extends Activity {
             Thread log=new Thread(() -> {
                 try (BufferedReader r=new BufferedReader(new InputStreamReader(launched.getInputStream()));
                      PrintWriter out=new PrintWriter(new File(BASE,"logs/android-game.log"))) {
-                    String line; while ((line=r.readLine())!=null) { out.println(line); out.flush(); }
+                    String line;
+                    while ((line=r.readLine())!=null) {
+                        out.println(line);
+                        out.flush();
+                        if (line.startsWith("AOT_PROGRESS: ")) {
+                            final String progress=line.substring("AOT_PROGRESS: ".length()).trim();
+                            if (!progress.isEmpty()) {
+                                main.post(() -> {
+                                    if (!destroyed && !hadError) {
+                                        status.setText(progress);
+                                        status.setVisibility(View.VISIBLE);
+                                    }
+                                });
+                            }
+                        }
+                    }
                     int code=launched.waitFor();
                     if (game==launched) {
                         game=null;

@@ -163,4 +163,10 @@
     <string name="folder_choose_update">选择升级补丁目录</string>
     <string name="folder_choose_game">选择游戏目录</string>
     <string name="no_folder_picker_fmt">没有目录选择器：%1$s</string>
+    <string name="home_cpu_aot">原生 ARM64 AOT 重编译</string>
+    <string name="home_cpu_aot_hint">在启动游戏前将 x86-64 代码重编译为原生 ARM64。关闭则使用 FEX JIT。</string>
+    <string name="home_cpu_aot_ready_fmt">状态：已就绪（%1$d 个单元）</string>
+    <string name="home_cpu_aot_pending">状态：启动游戏前将自动重编译</string>
+    <string name="home_cpu_aot_clear">清除 AOT 缓存</string>
+    <string name="home_cpu_aot_cleared">已清除 AOT 缓存，下次启动时将重新编译。</string>
 </resources>

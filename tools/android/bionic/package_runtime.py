@@ -62,8 +62,29 @@ def main():
         shutil.copy2(source/'python/LICENSE-Python.txt',notices/'LICENSE-Python.txt')
         for name in ['LICENSE-MIT','LICENSE-APACHE']:
             shutil.copy2(ROOT/'.local-deps/android/orbis-pkg'/name,notices/('orbis-'+name))
+        if (source/'lib-aot').is_dir():
+            lib_aot = runtime/'lib-aot'
+            lib_aot.mkdir(parents=True, exist_ok=True)
+            for name in ['libgow3cpu.so', 'libbbcpu.so']:
+                if (source/'lib-aot'/name).is_file():
+                    shutil.copy2(source/'lib-aot'/name, lib_aot/name)
+            aot_license = source/'lib-aot/LICENSE-Bloodborne-Android.txt'
+            if aot_license.is_file():
+                (notices/'aot').mkdir(parents=True, exist_ok=True)
+                shutil.copy2(aot_license, notices/'aot/LICENSE-Bloodborne-Android.txt')
+        if (source/'aot-compiler').is_dir():
+            comp_dst = runtime/'aot-compiler'
+            (comp_dst/'bin').mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source/'aot-compiler/bin/libbbrecomp.so', comp_dst/'bin/libbbrecomp.so')
+            shutil.copytree(source/'aot-compiler/bundle', comp_dst/'bundle')
+            if (source/'aot-compiler/upstream.sha256').is_file():
+                shutil.copy2(source/'aot-compiler/upstream.sha256', comp_dst/'upstream.sha256')
+            if (source/'aot-compiler/licenses').is_dir():
+                shutil.copytree(source/'aot-compiler/licenses', notices/'aot/bb-recomp', dirs_exist_ok=True)
         for f in list(runtime.rglob('*')):
-            if 'drivers' not in f.relative_to(runtime).parts and f.is_file() and not f.is_symlink() and not f.name.startswith(".") and f.read_bytes()[:4]==b'\x7fELF':
+            parts = f.relative_to(runtime).parts
+            if ('drivers' not in parts and 'aot-compiler' not in parts and f.name != 'libbbcpu.so'
+                    and f.is_file() and not f.is_symlink() and not f.name.startswith(".") and f.read_bytes()[:4]==b'\x7fELF'):
                 subprocess.run([str(strip),'--strip-unneeded',str(f)],check=True)
         jni = source/'apk-jni/arm64-v8a'
         jni.mkdir(parents=True,exist_ok=True)

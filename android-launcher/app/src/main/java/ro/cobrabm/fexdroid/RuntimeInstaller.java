@@ -114,7 +114,7 @@ public final class RuntimeInstaller {
         // Home can save settings/import saves before the first game launch.
         // Runtime upgrades replace gow3port, so carry user-owned data into the
         // validated stage before promotion; the old copy remains for rollback.
-        for (String relative : new String[]{"gow3port/gow3.ini", "gow3port/user", "gow3port/Lossless.dll"}) {
+        for (String relative : new String[]{"gow3port/gow3.ini", "gow3port/user", "gow3port/Lossless.dll", "gow3port/aot"}) {
             java.nio.file.Path source = new File(files, relative).toPath();
             java.nio.file.Path target = new File(stage, relative).toPath();
             if (!Files.exists(source, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;

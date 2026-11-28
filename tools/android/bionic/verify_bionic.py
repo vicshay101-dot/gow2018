@@ -34,6 +34,9 @@ def main():
             if not list((args.root/'python/lib/python3.13/lib-dynload').glob(name+'.*.so')):
                 raise SystemExit(f'Missing Python module needed by patch/config validators: {name}')
     files += [f for f in extra if f.is_file()]
+    for aot_lib in [args.root/'lib-aot/libgow3cpu.so', args.root/'lib-aot/libbbcpu.so']:
+        if aot_lib.is_file():
+            files.append(aot_lib)
     nm = str(llvm/'bin/llvm-nm')
     readelf = str(llvm/'bin/llvm-readelf')
     def output(*cmd):
@@ -67,6 +70,20 @@ def main():
             failed = True
         else:
             print(f'{f.name}: Bionic ARM64, dependencies and symbols OK')
+    compiler = args.root/'aot-compiler/bin/libbbrecomp.so'
+    if compiler.is_file():
+        elf = output(readelf, '-h', str(compiler))
+        if 'AArch64' not in elf or 'DYN ' not in elf:
+            raise SystemExit(f'Not an ARM64 PIE executable: {compiler}')
+        if '/system/bin/linker64' not in output(readelf, '-l', str(compiler)):
+            raise SystemExit(f'Not an Android executable: {compiler}')
+        needed = set(re.findall(r'NEEDED.*?\[(.*?)\]', output(readelf, '-d', str(compiler))))
+        if needed - allowed:
+            raise SystemExit(f'{compiler}: disallowed NEEDED: {sorted(needed-allowed)}')
+        syms = output(nm, '-D', '--undefined-only', str(compiler))
+        if 'GLIBC_' in syms:
+            raise SystemExit(f'{compiler}: unexpected glibc symbol dependency')
+        print(f'{compiler.name}: Bionic ARM64 compiler dependencies OK')
     return int(failed)
 
 

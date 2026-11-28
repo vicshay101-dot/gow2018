@@ -250,4 +250,10 @@
     <string name="contact_bionic_label">Android/Bionic runtime</string>
     <string name="home_swap_rb">Swap red and blue (R/B)</string>
     <string name="home_swap_rb_hint">Use if game colors are reversed with your driver. Takes effect on the next game start.</string>
+    <string name="home_cpu_aot">Native ARM64 AOT</string>
+    <string name="home_cpu_aot_hint">Recompiles x86-64 code to native ARM64 before launching the game. Turn off to use FEX JIT.</string>
+    <string name="home_cpu_aot_ready_fmt">Status: Ready (%1$d units)</string>
+    <string name="home_cpu_aot_pending">Status: Will recompile before starting the game</string>
+    <string name="home_cpu_aot_clear">Clear AOT cache</string>
+    <string name="home_cpu_aot_cleared">AOT cache cleared. It will recompile on next launch.</string>
 </resources>
