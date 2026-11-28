@@ -313,19 +313,35 @@ def main() -> int:
 
         so_path = out / "libgow2018aot.so"
         meta_path = out / "libgow2018aot.json"
+        # Misses found at runtime change the full fingerprint, but a full rebuild re-runs the
+        # whole lift (minutes). Small miss growth is served by FEX at runtime, so reuse the
+        # existing library until new misses reach GOW3_AOT_MISS_REBUILD (default 256).
+        base_fp = build_fingerprint(staged_sha, comp_sha, args.opt, args.shards, [])
+        miss_threshold = int(os.environ.get("GOW3_AOT_MISS_REBUILD", "256") or 256)
         if not args.force and so_path.is_file() and meta_path.is_file() and report_path.is_file():
             try:
                 old_report = json.loads(report_path.read_text(encoding="utf-8"))
                 meta = json.loads(meta_path.read_text(encoding="utf-8"))
                 if (
                     old_report.get("status") == "aarch64_generated_native_ready"
-                    and old_report.get("fingerprint") == fp
                     and meta.get("abi_version") == 2
                     and meta.get("so_sha256") == sha256_file(so_path)
                 ):
                     units = int(meta.get("unit_count", 0))
-                    print(f"AOT_PROGRESS: ARM64 AOT pronto (cache, {units} unidades)", flush=True)
-                    return 0
+                    exact = old_report.get("fingerprint") == fp
+                    old_extra = set(old_report.get("extra_entries", []))
+                    new_misses = len(set(extra_entries) - old_extra)
+                    base_same = old_report.get("base_fingerprint") == base_fp
+                    if exact:
+                        print(f"AOT_PROGRESS: ARM64 AOT pronto (cache, {units} unidades)", flush=True)
+                        return 0
+                    if base_same and new_misses < miss_threshold:
+                        print(
+                            f"AOT_PROGRESS: ARM64 AOT pronto (cache, {units} unidades; "
+                            f"{new_misses} misses novos abaixo do limite {miss_threshold})",
+                            flush=True,
+                        )
+                        return 0
             except (OSError, ValueError, KeyError):
                 pass
 
@@ -379,6 +395,8 @@ def main() -> int:
         report = {
             "status": "staged",
             "fingerprint": fp,
+            "base_fingerprint": base_fp,
+            "extra_entries": extra_entries,
             "staged_boot_sha256": staged_sha,
             "compiler_sha256": comp_sha,
             "patch_stats": patch_stats,
