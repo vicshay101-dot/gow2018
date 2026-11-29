@@ -246,6 +246,10 @@ if [ "$aot_enabled" = "1" ] && [ -f "$aot_cpu_dir/libgow3cpu.so" ] && [ -x "$aot
     if [ "$aot_ok" = "1" ]; then
         export LD_LIBRARY_PATH="$aot_cpu_dir:$LD_LIBRARY_PATH"
         export BB_AOT="$aot_dir/libgow2018aot.so"
+        # Non-strict: a patched function with no native variant (unit with unsupported ops) runs
+        # on the FEX fallback instead of stopping the game (status 23). Every other unit stays
+        # native, so the compiled cache is kept. BB_AOT_STRICT=1 restores the native-only check.
+        export BB_AOT_STRICT="${BB_AOT_STRICT:-0}"
         export BB_AOT_MISS_LOG="$base/logs/aot-misses.log"
         export GOW3_AOT_ACTIVE=1
         echo "AOT_PROGRESS: Iniciando jogo em ARM64 nativo (AOT)..."
