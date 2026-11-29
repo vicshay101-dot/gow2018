@@ -426,8 +426,16 @@ vk::ComponentSwizzle ComponentSwizzle(AmdGpu::CompSwizzle comp_swizzle) {
         return vk::ComponentSwizzle::eB;
     case AmdGpu::CompSwizzle::Alpha:
         return vk::ComponentSwizzle::eA;
-    default:
-        UNREACHABLE();
+    default: {
+        // Reserved or misread swizzle value (e.g. from a bad descriptor): identity keeps the
+        // draw running instead of stopping the game. Logged a few times only.
+        static std::atomic<u32> bad_swizzle{0};
+        if (bad_swizzle.fetch_add(1, std::memory_order_relaxed) < 16) {
+            LOG_WARNING(Render_Vulkan, "Unknown component swizzle {}, using identity",
+                        static_cast<u32>(comp_swizzle));
+        }
+        return vk::ComponentSwizzle::eIdentity;
+    }
     }
 }
 
