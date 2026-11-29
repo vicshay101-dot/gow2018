@@ -211,6 +211,10 @@ if [ "$aot_enabled" = "1" ] && [ -f "$aot_cpu_dir/libgow3cpu.so" ] && [ -x "$aot
     # Stay on AOT: if a configuration stalls (compiler stuck on one shard), retry with more,
     # smaller shards, then -O0. FEX is used only if every AOT attempt fails.
     aot_ok=0
+    # Mirror the patch list (G3PATCH2: every write the fork applied to eboot) to shared storage,
+    # so the exact patch bytes can be read without root.
+    mkdir -p /storage/emulated/0/Download/Logs/aot 2>/dev/null || true
+    cp -f "$out/patches.bin" /storage/emulated/0/Download/Logs/aot/patches.bin 2>/dev/null || true
     # 256 shards -O0 is the configuration that completed on device; O1 stalls on one shard.
     aot_attempts="${GOW3_AOT_SHARDS:-256}:${GOW3_AOT_OPT:--O0} 128:-O1 64:-O1"
     for att in $aot_attempts; do
