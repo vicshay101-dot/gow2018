@@ -22,3 +22,29 @@ endif()
 if(ANDROID)
   target_compile_options(FEXCore_Base PRIVATE -include "${GOW3CPU_DIR}/bionic_compat.h")
 endif()
+
+# Optional hybrid AOT+FEX target built by tools/android/bionic/build_aot_cpu.sh.
+# Reuses the already-built FEXCore static libraries without altering production libgow3cpu.so.
+if(GOW3_AOT_SRC AND EXISTS "${GOW3_AOT_SRC}/guest_cpu_aot.cpp")
+  add_library(gow3cpu_aot SHARED
+    "${GOW3_AOT_SRC}/guest_cpu_aot.cpp"
+    "${GOW3_AOT_SRC}/guest_cpu_native.cpp"
+    "${GOW3CPU_DIR}/guest_cpu_fex.cpp"
+    "${GOW3CPU_DIR}/host_call_arm64.S")
+  target_compile_definitions(gow3cpu_aot PRIVATE BB_AOT_FALLBACK=1 BB_AOT_FEX_STATE=1)
+  target_include_directories(gow3cpu_aot PRIVATE
+    "${GOW3_AOT_SRC}"
+    "${GOW3CPU_DIR}"
+    "${GOW3CPU_DIR}/../src"
+    "${CMAKE_SOURCE_DIR}/Source"
+    "${CMAKE_BINARY_DIR}/generated")
+  target_link_libraries(gow3cpu_aot PRIVATE FEXCore Common JemallocLibs fmt::fmt dl m)
+  target_link_options(gow3cpu_aot PRIVATE -Wl,--no-undefined)
+  target_compile_options(gow3cpu_aot PRIVATE ${FEX_TUNE_COMPILE_FLAGS} -fno-strict-aliasing)
+  set_target_properties(gow3cpu_aot PROPERTIES
+    OUTPUT_NAME "gow3cpu"
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/aot"
+    C_VISIBILITY_PRESET hidden
+    CXX_VISIBILITY_PRESET hidden
+    VISIBILITY_INLINES_HIDDEN TRUE)
+endif()

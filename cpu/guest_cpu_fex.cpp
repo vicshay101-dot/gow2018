@@ -2,6 +2,9 @@
 // guest_cpu.h through FEXCore: the game's x86-64 code runs in FEX's JIT, each host thread with its own
 // guest CPU state. Host functions are reached from the guest through stubs that end in `syscall`
 // (dispatched by HandleSyscall below); guest functions are called with Context::HandleCallback.
+#ifdef BB_AOT_FALLBACK
+#include "guest_cpu_rename.h" // BB_AOT_FALLBACK: rename guest_cpu_* to bb_fb_* for hybrid AOT+FEX
+#endif
 #include "guest_cpu.h"
 
 #include <Common/Config.h>
@@ -92,6 +95,10 @@ enum class FastKind : uint8_t {
 };
 unsigned char* stubs;
 uintptr_t callback_ret;
+#ifdef BB_AOT_FEX_STATE
+uintptr_t sentinel_ret;
+uintptr_t free_run_entry;
+#endif
 void* stub_functions[StubBytes / StubSize];
 std::atomic<size_t> stub_count;
 std::atomic<uint64_t> stub_calls[StubBytes / StubSize];
@@ -667,7 +674,22 @@ void guest_cpu_init(void* (*map)(size_t size, int prot)) {
     stubs[0] = 0x0f;
     stubs[1] = 0x3e;
     callback_ret = reinterpret_cast<uintptr_t>(stubs);
+#ifdef BB_AOT_FEX_STATE
+    // A second CALLBACKRET, the sentinel of guest_cpu_aot.cpp: where a guest call's bottom frame returns to.
+    stubs[StubSize] = 0x0f;
+    stubs[StubSize + 1] = 0x3e;
+    sentinel_ret = reinterpret_cast<uintptr_t>(stubs) + StubSize;
+    // The entry of bb_fb_run's free runs (guest_cpu_aot.cpp): HandleCallback lowers RSP by 16 and writes its trampoline there,
+    // which a frame entered in the middle must not see. bb_fb_run gives it RSP - 128 (the trampoline lands below the red zone)
+    // and the target at RSP - 136; this stub restores RSP and jumps:  lea rsp, [rsp + 0x90]; jmp qword ptr [rsp - 0x88]
+    static constexpr unsigned char free_run[] = {0x48, 0x8d, 0xa4, 0x24, 0x90, 0x00, 0x00, 0x00, 0xff, 0xa4, 0x24, 0x78, 0xff, 0xff, 0xff};
+    static_assert(sizeof(free_run) <= StubSize);
+    std::memcpy(stubs + 2 * StubSize, free_run, sizeof(free_run));
+    free_run_entry = reinterpret_cast<uintptr_t>(stubs) + 2 * StubSize;
+    stub_count = 3;
+#else
     stub_count = 1;
+#endif
     guest_cpu_code(reinterpret_cast<uintptr_t>(stubs), StubBytes);
     std::printf("Guest CPU: FEXCore JIT (x86-64 guest on this host), TSC x%u\n", 1u << tsc_shift);
 }
@@ -909,6 +931,14 @@ int guest_cpu_replace_function(uintptr_t address, void* host_fn, GuestReplaceKin
     return 1;
 }
 
+#ifdef BB_AOT_FALLBACK
+void guest_cpu_invalidate(uintptr_t address, size_t size) {
+    if (size) {
+        InvalidateCode(address, size);
+    }
+}
+#endif
+
 uint64_t guest_cpu_tsc(void) {
     uint64_t value;
     asm volatile("mrs %0, cntvct_el0" : "=r"(value));
@@ -974,3 +1004,114 @@ size_t guest_cpu_stub_top(const char** names, uint64_t* deltas, size_t max) {
     }
     return count;
 }
+
+#ifdef BB_AOT_FEX_STATE
+// Hybrid AOT+FEX bridge: the AOT units' GuestState is FEX's CPUState of this thread;
+// FEX executes dirty/unsupported units and runtime misses, returning cleanly to AOT.
+extern "C" {
+FEXCore::Core::CPUState* bb_fb_state(void) {
+    return &Current()->thread->CurrentFrame->State;
+}
+
+int bb_fb_wide_xmm(void) {
+    return wide_xmm ? 1 : 0;
+}
+
+uint64_t bb_fb_sentinel(void) {
+    return sentinel_ret;
+}
+
+void* const* bb_fb_stubs(uintptr_t* base, size_t* bytes) {
+    *base = reinterpret_cast<uintptr_t>(stubs);
+    *bytes = StubBytes;
+    return stub_functions;
+}
+
+void bb_fb_run(FEXCore::Core::CPUState* s, uint64_t target, int call) {
+    using namespace FEXCore::X86State;
+    GuestThread* t = Current();
+    auto& st = t->thread->CurrentFrame->State;
+    if (&st != s) {
+        Fatal("bb_fb_run on a state that is not this thread's");
+    }
+    if (!call) {
+        // In a frame the stack holds already (a jump into the middle of a function, a longjmp or an exception unwound to it):
+        // runs to the sentinel at the bottom, with RSP exactly as it is (the free-run stub undoes HandleCallback's push).
+        const uint64_t rsp = st.gregs[REG_RSP];
+        *reinterpret_cast<uint64_t*>(rsp - 136) = target;
+        st.gregs[REG_RSP] = rsp - 128;
+        ctx->HandleCallback(t->thread, free_run_entry);
+        st.rip = sentinel_ret;
+        return;
+    }
+    // The return address of the call that reached `target` is on top of the stack. HandleCallback pushes its own return
+    // trampoline 16 bytes below the stack pointer it is given: with RSP at slot + 16 that lands in the slot itself, replacing
+    // the return address (kept here), and the callee finds its stack arguments where a call left them.
+    const uint64_t slot = st.gregs[REG_RSP];
+    const uint64_t original = *reinterpret_cast<uint64_t*>(slot);
+    st.gregs[REG_RSP] = slot + 16;
+    ctx->HandleCallback(t->thread, target);
+    if (st.gregs[REG_RSP] == slot + 16) {
+        st.rip = original;            // the callee returned to the trampoline: the stack is as after a `ret`
+        st.gregs[REG_RSP] = slot + 8;
+    } else {
+        st.rip = sentinel_ret;        // the guest unwound past this call and returned to the sentinel
+    }
+}
+
+int bb_fb_run_until(FEXCore::Core::CPUState* s, uint64_t target, uint64_t slot) {
+    using namespace FEXCore::X86State;
+    GuestThread* t = Current();
+    auto& st = t->thread->CurrentFrame->State;
+    if (&st != s) {
+        Fatal("bb_fb_run_until on a state that is not this thread's");
+    }
+    // The function's return goes to a CALLBACKRET (the sentinel stub), which ends HandleCallback with RSP = slot + 16 (the
+    // ret's pop plus CallbackReturn's 8). The run itself starts as a free run (RSP kept, the stub undoes HandleCallback's push).
+    auto* p = reinterpret_cast<uint64_t*>(slot);
+    const uint64_t original = *p;
+    *p = sentinel_ret;
+    const uint64_t rsp = st.gregs[REG_RSP];
+    *reinterpret_cast<uint64_t*>(rsp - 136) = target;
+    st.gregs[REG_RSP] = rsp - 128;
+    ctx->HandleCallback(t->thread, free_run_entry);
+    *p = original;
+    if (st.gregs[REG_RSP] == slot + 16) {
+        st.rip = original;
+        st.gregs[REG_RSP] = slot + 8;
+        return 1;
+    }
+    st.rip = sentinel_ret;
+    return 0;
+}
+
+void bb_fb_cpuid(uint64_t function, uint64_t leaf, uint32_t out[4]) {
+    const auto r = ctx->RunCPUIDFunction(uint32_t(function), uint32_t(leaf));
+    out[0] = r.eax;
+    out[1] = r.ebx;
+    out[2] = r.ecx;
+    out[3] = r.edx;
+}
+
+uint64_t bb_fb_xgetbv(uint64_t function) {
+    const auto r = ctx->RunXCRFunction(uint32_t(function));
+    return uint64_t(r.eax) | uint64_t(r.edx) << 32;
+}
+
+int bb_fb_handle_unaligned(void* ucontext) {
+    // An unaligned atomic (CASAL, CASPAL, LDADD..., LDAXR/STLXR) in ahead-of-time code: x86 `lock` allows any alignment, the
+    // host's atomics only within 16 bytes (LSE2). FEX's handler emulates the access without patching the code (not JIT code).
+    GuestThread* t = self;
+    if (!t) {
+        return 0;
+    }
+    auto& m = static_cast<ucontext_t*>(ucontext)->uc_mcontext;
+    if (const auto skip = FEXCore::ArchHelpers::Arm64::HandleUnalignedAccess(t->thread, unaligned_type, m.pc,
+                                                                               reinterpret_cast<uint64_t*>(m.regs), false)) {
+        m.pc += *skip;
+        return 1;
+    }
+    return 0;
+}
+} // extern "C"
+#endif

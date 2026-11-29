@@ -33,7 +33,7 @@ DEFAULT_MODULES = ("libc.prx", "libSceFios2.prx")
 DEFAULT_KEEP_INT41 = Path("/sdcard/Download/gow2018_keep_int41")
 DEFAULT_INT41_FILE = Path("/sdcard/Download/gow2018_int41_offsets.txt")
 MISS_LINE_RE = re.compile(r"\+(0x[0-9a-fA-F]+)")
-JUMP_MISS_RE = re.compile(r"\bjump\b.*?\+(0x[0-9a-fA-F]+)")
+JUMP_MISS_RE = re.compile(r"(?:\bjump\b.*?\+(0x[0-9a-fA-F]+)|\+(0x[0-9a-fA-F]+)\b.*?\bkind=jump\b)")
 TRAP_RE = re.compile(r"units with bbr_trap \(unsupported ops\):\s*(\d+)\s*\(([\d.]+)%\)")
 PROGRESS_RE = re.compile(r"^BBR-PROGRESS\s+(\S+)\s+(\d+)\s+(\d+)\s*$")
 
@@ -196,14 +196,25 @@ def collect_miss_entries(misses_path: Path | None, image_size: int) -> tuple[lis
         return [], []
     extra: set[int] = set()
     jump_targets: set[int] = set()
-    for line in misses_path.read_text(encoding="utf-8", errors="ignore").splitlines():
-        for m in MISS_LINE_RE.finditer(line):
+    for raw_line in misses_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or line.startswith("panic ") or line.startswith("outside "):
+            continue
+        # Units marked kind=patched are dirty/unsupported-op functions (e.g. VPCMPISTRX,
+        # VLoadVectorMasked, VStoreVectorMasked); they already exist in bbr_units and run on
+        # the FEX fallback, so feeding them to --extra-entries cannot close them.
+        if "kind=patched" in line:
+            continue
+        # Strip guest return addresses from backtrace=... so only actual miss targets are fed.
+        head = line.split("backtrace=", 1)[0]
+        for m in MISS_LINE_RE.finditer(head):
             addr = int(m.group(1), 16)
             if 0 < addr < image_size:
                 extra.add(addr)
-        jm = JUMP_MISS_RE.search(line)
+        jm = JUMP_MISS_RE.search(head)
         if jm:
-            addr = int(jm.group(1), 16)
+            hex_addr = jm.group(1) or jm.group(2)
+            addr = int(hex_addr, 16)
             if 0 < addr < image_size:
                 jump_targets.add(addr)
     return sorted(extra), sorted(jump_targets)
@@ -322,10 +333,9 @@ def main() -> int:
         # whole lift (minutes). Small miss growth is served by FEX at runtime, so reuse the
         # existing library until new misses reach GOW3_AOT_MISS_REBUILD (default 256).
         base_fp = build_fingerprint(staged_sha, comp_sha, args.opt, args.shards, [])
-        # A patched function reached without a native variant STOPS the game (no FEX fallback),
-        # so any new miss must rebuild. The shard key covers the whole unit set, so this is a
-        # full rebuild; only GOW3_AOT_MISS_REBUILD=0 would reuse the old library.
-        miss_threshold = int(os.environ.get("GOW3_AOT_MISS_REBUILD", "1") or 1)
+        # Hybrid AOT+FEX runs runtime misses on FEXCore JIT without stopping the game, so reuse
+        # the compiled library until enough real non-patched misses accumulate.
+        miss_threshold = int(os.environ.get("GOW3_AOT_MISS_REBUILD", "64") or 64)
         stall_mark = False
         if report_path.is_file():
             try:

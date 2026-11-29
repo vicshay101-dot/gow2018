@@ -101,15 +101,21 @@ class BionicAotFrontendTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             misses = Path(tmp) / "aot-misses.log"
             misses.write_text(
+                "# bb aot misses (image offsets), pid 10576, image base 0x400000\n"
+                "# count +0x11111 42\n"
                 "miss +0x12340 at caller +0xabc0\n"
                 "jump miss +0x44400\n"
+                "miss +0x55500 kind=jump thread=main rsp=0x1000 backtrace=+0x77700,+0x88800\n"
+                "miss +0x2af9060 kind=patched thread=gow3-probe backtrace=+0x2b08287\n"
+                "panic +0x66600 kind=unwind thread=main backtrace=+0x99900\n"
+                "outside 0x99999999 kind=call thread=main\n"
                 "miss +0x12340\n"
                 "jump miss +0x99999999\n",
                 encoding="utf-8",
             )
-            extra, jumps = aot_local.collect_miss_entries(misses, 0x100000)
-            self.assertEqual(extra, [0xABC0, 0x12340, 0x44400])
-            self.assertEqual(jumps, [0x44400])
+            extra, jumps = aot_local.collect_miss_entries(misses, 0x3000000)
+            self.assertEqual(extra, [0xABC0, 0x12340, 0x44400, 0x55500])
+            self.assertEqual(jumps, [0x44400, 0x55500])
 
             self.assertEqual(aot_local.select_worker_jobs(4, 1500), 1)
             self.assertEqual(aot_local.select_worker_jobs(4, 4000), 2)
@@ -209,29 +215,60 @@ class BionicAotFrontendTests(unittest.TestCase):
             (up / "cpu").mkdir(parents=True)
             (up / "src").mkdir(parents=True)
             (up / "cpu/guest_cpu_native.cpp").write_text("// native\n")
+            (up / "cpu/guest_cpu_fex.cpp").write_text("// upstream fex should be skipped\n")
             (up / "src/guest_cpu.h").write_text(
                 "#ifndef BB_GUEST_CPU_H\nvoid guest_cpu_init(void);\n#pragma GCC visibility pop\n#endif\n"
             )
+            (up / "cpu/guest_cpu_rename.h").write_text(
+                "#ifdef BB_AOT_FALLBACK\n#define guest_cpu_tsc_frequency bb_fb_tsc_frequency\n#endif\n"
+            )
+            (up / "cpu/guest_cpu_fallback.h").write_text(
+                "extern \"C\" {\nuint64_t bb_fb_tsc_frequency(void);\n}\n"
+            )
+            (up / "cpu/guest_state.h").write_text(
+                "#ifdef BB_AOT_FEX_STATE\nusing GuestState = FEXCore::Core::CPUState;\n#endif\n"
+                "namespace bbaot {\n}\n"
+            )
             (up / "cpu/guest_cpu_aot.cpp").write_text(
-                'void guest_cpu_init(void* (*map)(size_t, int)) {\n'
+                'extern "C" void bbcpu_host_call(void* fn, const HostArgs* args, HostResult* result);\n'
+                'void CallHostFn() {\n'
+                '    bbcpu_host_call(fn, &a, &r);\n'
+                '}\n'
+                'void NoteMiss() {\n'
+                '    if (first && !E.strict)\n'
+                '        std::fprintf(stderr, "AOT: miss at %s (%s): the fallback CPU runs it; logged in %s\\n", '
+                'inside ? "an image address" : "an address outside the image", MissKindNames[int(kind)], E.miss_log);\n'
+                '}\n'
+                'void Load(const char* path) {\n'
+                '    if (*abi != 1) { std::fprintf(stderr, "AOT: %s has ABI version %u, this runtime runs 1\\n", path, *abi); return; }\n'
+                '}\n'
+                'extern "C" {\n'
+                'void guest_cpu_init(void* (*map)(size_t size, int prot)) {\n'
                 '    const char* path = std::getenv("BB_AOT");\n'
+                '    if (const char* st = std::getenv("BB_AOT_STRICT")) E.strict = *st && std::strcmp(st, "0") != 0;   // no FEX for anything: a miss logs and stops the game\n'
                 '    if (const char* ml = std::getenv("BB_AOT_MISS_LOG")) E.miss_log = ml;\n'
                 '}\n'
-                'uintptr_t guest_cpu_host_function(void* fn) { return bbnative::HostFunction(fn); }\n'
-                'uint64_t guest_cpu_call_floats(uintptr_t fn) {\n'
+                'uint64_t guest_cpu_call(uintptr_t fn) {\n'
                 '    Thread* t = Current();\n'
+                '    // Called by a host function that fallback code called: units run now, the fallback clock pauses.\n'
                 '    GuestState& s = *t->s;\n'
                 '}\n'
                 'void guest_cpu_thread_end(void) {\n'
                 '    Thread* t = self;\n'
                 '}\n'
-                'uint64_t guest_cpu_tsc_frequency(void) { return bbnative::TscFrequency(); }\n'
+                'uint64_t guest_cpu_tsc_frequency(void) {\n'
+                '    return bb_fb_tsc_frequency();\n'
+                '}\n'
                 '}  // extern "C"\n'
             )
 
             out = root / "ported"
             port_runtime.port(up, out)
+            self.assertFalse((out / "guest_cpu_fex.cpp").exists())
             hdr = (out / "guest_cpu.h").read_text()
+            ren = (out / "guest_cpu_rename.h").read_text()
+            fb = (out / "guest_cpu_fallback.h").read_text()
+            st = (out / "guest_state.h").read_text()
             cpp = (out / "guest_cpu_aot.cpp").read_text()
             for sym in (
                 "guest_cpu_name_stub",
@@ -240,11 +277,27 @@ class BionicAotFrontendTests(unittest.TestCase):
                 "guest_cpu_replace_function",
             ):
                 self.assertIn(sym, hdr)
+                self.assertIn(sym, ren)
                 self.assertIn(sym, cpp)
+            for sym in (
+                "bb_fb_name_stub",
+                "bb_fb_stub_top",
+                "bb_fb_thread_states",
+                "bb_fb_replace_function",
+            ):
+                self.assertIn(sym, ren)
+                self.assertIn(sym, fb)
+                self.assertIn(sym, cpp)
+            self.assertIn("sizeof(GuestState) == 1472", st)
+            self.assertIn("if (*abi != 2)", cpp)
+            self.assertNotIn("bbcpu_host_call", cpp)
+            self.assertIn("gow3cpu_host_call", cpp)
             self.assertIn("GOW3_AOT", cpp)
+            self.assertIn("GOW3_AOT_STRICT", cpp)
             self.assertIn("GOW3_AOT_MISS_LOG", cpp)
             self.assertIn("Gow3EnsureSignalStack();", cpp)
             self.assertIn("Gow3ReleaseSignalStack();", cpp)
+            self.assertIn("if (E.on)", cpp)
 
 
 if __name__ == "__main__":
