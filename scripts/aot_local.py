@@ -322,12 +322,17 @@ def main() -> int:
         # whole lift (minutes). Small miss growth is served by FEX at runtime, so reuse the
         # existing library until new misses reach GOW3_AOT_MISS_REBUILD (default 256).
         base_fp = build_fingerprint(staged_sha, comp_sha, args.opt, args.shards, [])
-        miss_threshold = int(os.environ.get("GOW3_AOT_MISS_REBUILD", "256") or 256)
+        # A patched function reached without a native variant STOPS the game (no FEX fallback),
+        # so any new miss must rebuild. The shard key covers the whole unit set, so this is a
+        # full rebuild; only GOW3_AOT_MISS_REBUILD=0 would reuse the old library.
+        miss_threshold = int(os.environ.get("GOW3_AOT_MISS_REBUILD", "1") or 1)
         stall_mark = False
         if report_path.is_file():
             try:
                 prev = json.loads(report_path.read_text(encoding="utf-8"))
-                stall_mark = prev.get("status") == "compiler_stalled" and prev.get("fingerprint") == fp
+                # Compare the base configuration (shards/opt/boot/compiler), not the miss set: a
+                # config that stalled stalls again no matter which misses were added.
+                stall_mark = prev.get("status") == "compiler_stalled" and prev.get("base_fingerprint") == base_fp
             except (OSError, ValueError):
                 stall_mark = False
         if stall_mark and not os.environ.get("GOW3_AOT_RETRY"):

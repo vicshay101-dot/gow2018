@@ -211,7 +211,8 @@ if [ "$aot_enabled" = "1" ] && [ -f "$aot_cpu_dir/libgow3cpu.so" ] && [ -x "$aot
     # Stay on AOT: if a configuration stalls (compiler stuck on one shard), retry with more,
     # smaller shards, then -O0. FEX is used only if every AOT attempt fails.
     aot_ok=0
-    aot_attempts="${GOW3_AOT_SHARDS:-64}:${GOW3_AOT_OPT:--O1} 128:-O1 256:-O0"
+    # 256 shards -O0 is the configuration that completed on device; O1 stalls on one shard.
+    aot_attempts="${GOW3_AOT_SHARDS:-256}:${GOW3_AOT_OPT:--O0} 128:-O1 64:-O1"
     for att in $aot_attempts; do
         aot_shards=${att%%:*}
         aot_opt=${att#*:}
