@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <vector>
 
@@ -120,6 +121,38 @@ bool IsKnownFormat(AmdGpu::DataFormat data_fmt, AmdGpu::NumberFormat num_fmt) {
     }();
     const u32 d = static_cast<u32>(data_fmt), n = static_cast<u32>(num_fmt);
     return d < 256 && n < 256 && tables.first[d] && tables.second[n];
+}
+bool IsValidSwizzle(u64 sel) {
+    return sel <= 1u || (sel >= 4u && sel <= 7u);
+}
+bool IsValidTextureSharp(const AmdGpu::Image& tsharp, Core::MemoryManager* memory,
+                         bool strict_bindless = false) {
+    if (tsharp.Address() == 0 || !tsharp.Valid()) {
+        return false;
+    }
+    const auto data_fmt = tsharp.GetDataFmt();
+    const auto num_fmt = tsharp.GetNumberFmt();
+    if (data_fmt == AmdGpu::DataFormat::FormatInvalid || !IsKnownFormat(data_fmt, num_fmt)) {
+        return false;
+    }
+    const u32 tile_mode_raw = static_cast<u32>(tsharp.GetTileMode());
+    if (tile_mode_raw > 26u) {
+        return false;
+    }
+    const auto array_mode = AmdGpu::GetArrayMode(tsharp.GetTileMode());
+    if (AmdGpu::IsMacroTiled(array_mode) && AmdGpu::IsBlockCoded(data_fmt)) {
+        return false;
+    }
+    if (strict_bindless) {
+        if (Vulkan::LiverpoolToVK::TrySurfaceFormat(data_fmt, num_fmt) == vk::Format::eUndefined) {
+            return false;
+        }
+        if (!IsValidSwizzle(tsharp.dst_sel_x) || !IsValidSwizzle(tsharp.dst_sel_y) ||
+            !IsValidSwizzle(tsharp.dst_sel_z) || !IsValidSwizzle(tsharp.dst_sel_w)) {
+            return false;
+        }
+    }
+    return memory->IsValidGpuMapping(tsharp.Address(), 0);
 }
 bool ShouldSkipShadowAtlas(Vulkan::Runtime& runtime, Vulkan::Scheduler& scheduler,
                            VideoCore::TextureCache& texture_cache, const AmdGpu::Regs& regs,
@@ -1829,12 +1862,8 @@ bool Rasterizer::TexturesBindableOnHelper(const Shader::Info& stage,
         }
         const auto tsharp =
             prepared ? prepared->image_sharps[image_index] : image_desc.GetSharp(stage);
-        const auto data_fmt = tsharp.GetDataFmt();
-        const auto num_fmt = tsharp.GetNumberFmt();
-        if (tsharp.Address() == 0 || data_fmt == AmdGpu::DataFormat::FormatInvalid ||
-            !memory->IsValidGpuMapping(tsharp.Address(), 0) ||
-            !IsKnownFormat(data_fmt, num_fmt)) {
-            continue; // null descriptor
+        if (!IsValidTextureSharp(tsharp, memory)) {
+            continue; // null or invalid descriptor
         }
         const auto& entry =
             prepared ? CachedImageDescEntry(tsharp, image_desc, prepared->image_hashes[image_index])
@@ -2006,8 +2035,8 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
                     // entries and the fallback, so an unfilled slot never holds a null descriptor.
                     const auto resolve_view = [&](const AmdGpu::Image& tsharp,
                                                   vk::DescriptorImageInfo& out) -> bool {
-                        // Unfilled bindless slots hold a zeroed T#: no image to resolve (FindImage asserts).
-                        if (tsharp.Address() == 0) {
+                        // Reject zeroed, non-T# (type 0..7), unknown-format, or unmapped slots.
+                        if (!IsValidTextureSharp(tsharp, memory, /*strict_bindless=*/true)) {
                             return false;
                         }
                         VideoCore::TextureCache::ImageDesc desc{tsharp, target_image_desc};
@@ -2059,14 +2088,7 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
                                 AmdGpu::Image tsharp{};
                                 std::memcpy(&tsharp, reinterpret_cast<const void*>(tsharp_addr),
                                             sizeof(AmdGpu::Image));
-                                const auto data_fmt = tsharp.GetDataFmt();
-                                const auto num_fmt = tsharp.GetNumberFmt();
-                                if (tsharp.Address() != 0 &&
-                                    data_fmt != AmdGpu::DataFormat::FormatInvalid &&
-                                    memory->IsValidGpuMapping(tsharp.Address(), 0) &&
-                                    IsKnownFormat(data_fmt, num_fmt)) {
-                                    filled = resolve_view(tsharp, entry);
-                                }
+                                filled = resolve_view(tsharp, entry);
                             }
                         }
                         stage_bindless_imgs[slice_base + k] =
@@ -2114,7 +2136,7 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
                     const auto& storage_target = stage->images[st_recipe->image_binding];
                     const auto resolve_storage = [&](const AmdGpu::Image& tsharp,
                                                      vk::DescriptorImageInfo& out) -> bool {
-                        if (tsharp.Address() == 0) {
+                        if (!IsValidTextureSharp(tsharp, memory, /*strict_bindless=*/true)) {
                             return false;
                         }
                         VideoCore::TextureCache::ImageDesc desc{tsharp, storage_target};
@@ -2159,14 +2181,7 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
                                 AmdGpu::Image tsharp{};
                                 std::memcpy(&tsharp, reinterpret_cast<const void*>(tsharp_addr),
                                             sizeof(AmdGpu::Image));
-                                const auto data_fmt = tsharp.GetDataFmt();
-                                const auto num_fmt = tsharp.GetNumberFmt();
-                                if (tsharp.Address() != 0 &&
-                                    data_fmt != AmdGpu::DataFormat::FormatInvalid &&
-                                    memory->IsValidGpuMapping(tsharp.Address(), 0) &&
-                                    IsKnownFormat(data_fmt, num_fmt)) {
-                                    filled = resolve_storage(tsharp, entry);
-                                }
+                                filled = resolve_storage(tsharp, entry);
                             }
                         }
                         stage_bindless_store[k] =
@@ -2873,13 +2888,16 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
             continue;
         }
 
-        if (!memory->IsValidGpuMapping(tsharp.Address(), 0) ||
-            !IsKnownFormat(data_fmt, num_fmt)) {
-            LOG_WARNING(Render_Vulkan,
-                        "Rejecting invalid T# address={:#x}, pitch={}, width={}, "
-                        "data_format={}, num_format={}",
-                        tsharp.Address(), tsharp.pitch, tsharp.width, static_cast<u32>(data_fmt),
-                        static_cast<u32>(num_fmt));
+        if (!IsValidTextureSharp(tsharp, memory)) {
+            static std::atomic<u32> invalid_tsharp_warned{0};
+            if (invalid_tsharp_warned.fetch_add(1, std::memory_order_relaxed) < 16) {
+                LOG_WARNING(Render_Vulkan,
+                            "Rejecting invalid T# address={:#x}, type={}, tile_mode={}, "
+                            "pitch={}, width={}, data_format={}, num_format={}",
+                            tsharp.Address(), static_cast<u32>(tsharp.type),
+                            static_cast<u32>(tsharp.tiling_index), tsharp.pitch, tsharp.width,
+                            static_cast<u32>(data_fmt), static_cast<u32>(num_fmt));
+            }
             image_bindings.emplace_back(VideoCore::ImageId{}, &image_desc_storage.emplace_back());
             image_binding_entries.push_back(nullptr);
             binding_proxy_ok.push_back(false);

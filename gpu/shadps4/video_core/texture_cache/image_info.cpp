@@ -1,7 +1,9 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <atomic>
 #include "common/assert.h"
+#include "common/logging/log.h"
 #include "core/libraries/kernel/process.h"
 #include "core/libraries/videoout/buffer.h"
 #include "shader_recompiler/resource.h"
@@ -170,22 +172,34 @@ void ImageInfo::UpdateSize() {
         }
 
         auto& mip_info = mips_layout[mip];
-        if (array_mode == AmdGpu::ArrayMode::ArrayLinearAligned) {
+        if (array_mode == AmdGpu::ArrayMode::ArrayLinearAligned ||
+            array_mode == AmdGpu::ArrayMode::ArrayLinearGeneral) {
+            if (array_mode == AmdGpu::ArrayMode::ArrayLinearGeneral) {
+                static std::atomic<u32> linear_warned{0};
+                if (linear_warned.fetch_add(1, std::memory_order_relaxed) < 16) {
+                    LOG_WARNING(Render_Vulkan,
+                                "UpdateSize: ArrayLinearGeneral fallback to ArrayLinearAligned");
+                }
+            }
             std::tie(mip_info.pitch, mip_info.height, mip_info.size) =
                 ImageSizeLinearAligned(mip_w, mip_h, num_bits, num_samples);
-        } else if (array_mode == AmdGpu::ArrayMode::ArrayLinearGeneral) {
-            UNREACHABLE_MSG("Unhandled array mode: ArrayLinearGeneral");
         } else {
             // Every tiled array mode (1D/2D/3D, thin/thick/xthick, PRT or not) groups
             // GetMicroTileThickness() consecutive depth slices per tile; round mip_d up
             // to a full group so it's counted correctly in mip_info.size below.
             const u32 thickness = AmdGpu::GetMicroTileThickness(array_mode);
             mip_d += (-mip_d) & (thickness - 1);
-            if (AmdGpu::IsMacroTiled(array_mode)) {
-                ASSERT(!props.is_block);
+            if (AmdGpu::IsMacroTiled(array_mode) && !props.is_block) {
                 std::tie(mip_info.pitch, mip_info.height, mip_info.size) = ImageSizeMacroTiled(
                     mip_w, mip_h, thickness, num_bits, num_samples, tile_mode, mip, alt_tile);
             } else {
+                if (AmdGpu::IsMacroTiled(array_mode) && props.is_block) {
+                    static std::atomic<u32> block_warned{0};
+                    if (block_warned.fetch_add(1, std::memory_order_relaxed) < 16) {
+                        LOG_WARNING(Render_Vulkan,
+                                    "UpdateSize: block-coded macro-tiled descriptor, using micro-tiled");
+                    }
+                }
                 std::tie(mip_info.pitch, mip_info.height, mip_info.size) =
                     ImageSizeMicroTiled(mip_w, mip_h, thickness, num_bits, num_samples);
             }
