@@ -18,6 +18,9 @@ import struct
 import subprocess
 import queue
 import threading
+
+# Compiler stalled on a shard: launcher retries with a different shard count / opt level.
+EXIT_STALLED = 75
 import sys
 
 MAGIC_G3 = b"G3PROBE5"
@@ -328,12 +331,14 @@ def main() -> int:
             except (OSError, ValueError):
                 stall_mark = False
         if stall_mark and not os.environ.get("GOW3_AOT_RETRY"):
+            # This shard count / optimisation level already stalled: let the launcher try the
+            # next configuration (more, smaller shards; then -O0). Still AOT, not FEX.
             print(
-                "AOT_PROGRESS: compilacao travou antes neste mesmo estado; usando FEX JIT "
-                "(defina GOW3_AOT_RETRY=1 para tentar de novo).",
+                f"AOT_PROGRESS: esta configuracao ({args.shards} shards, {args.opt}) ja travou "
+                "antes; tentando outra.",
                 flush=True,
             )
-            return 1
+            return EXIT_STALLED
         if not args.force and so_path.is_file() and meta_path.is_file() and report_path.is_file():
             try:
                 old_report = json.loads(report_path.read_text(encoding="utf-8"))
@@ -445,7 +450,7 @@ def main() -> int:
             errors="replace",
         )
         assert proc.stdout is not None
-        stall_secs = float(os.environ.get("GOW3_AOT_STALL_SECS", "900") or 900)
+        stall_secs = float(os.environ.get("GOW3_AOT_STALL_SECS", "600") or 600)
         lines: "queue.Queue[str | None]" = queue.Queue()
 
         def _pump() -> None:
@@ -480,12 +485,11 @@ def main() -> int:
                 print(prog, flush=True)
         rc = proc.wait()
         if stalled:
-            rc = rc or 1
             report["status"] = "compiler_stalled"
-            report["exit_code"] = rc
+            report["exit_code"] = EXIT_STALLED
             tmp_report.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
             os.replace(tmp_report, report_path)
-            return rc
+            return EXIT_STALLED
         report["exit_code"] = rc
 
         if rc != 0:

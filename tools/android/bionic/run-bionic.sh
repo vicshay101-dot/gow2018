@@ -208,24 +208,39 @@ if [ "$aot_enabled" = "1" ] && [ -f "$aot_cpu_dir/libgow3cpu.so" ] && [ -x "$aot
     aot_dir="$base/aot"
     mkdir -p "$aot_dir"
     echo "AOT_PROGRESS: Verificando recompilacao ARM64 AOT..."
-    if "$python" "$base/scripts/aot_local.py" \
-        --game "$game" \
-        --boot "$out/boot-linked.bin" \
-        --patches "$out/patches.bin" \
-        --out "$aot_dir" \
-        --compiler "$aot_compiler" \
-        --bundle-dir "$aot_bundle" \
-        --misses "$base/logs/aot-misses.log" \
-        --opt="${GOW3_AOT_OPT:--O1}"; then
-        if [ -f "$aot_dir/libgow2018aot.so" ]; then
-            export LD_LIBRARY_PATH="$aot_cpu_dir:$LD_LIBRARY_PATH"
-            export BB_AOT="$aot_dir/libgow2018aot.so"
-            export BB_AOT_MISS_LOG="$base/logs/aot-misses.log"
-            export GOW3_AOT_ACTIVE=1
-            echo "AOT_PROGRESS: Iniciando jogo em ARM64 nativo (AOT)..."
+    # Stay on AOT: if a configuration stalls (compiler stuck on one shard), retry with more,
+    # smaller shards, then -O0. FEX is used only if every AOT attempt fails.
+    aot_ok=0
+    aot_attempts="${GOW3_AOT_SHARDS:-64}:${GOW3_AOT_OPT:--O1} 128:-O1 256:-O0"
+    for att in $aot_attempts; do
+        aot_shards=${att%%:*}
+        aot_opt=${att#*:}
+        echo "AOT_PROGRESS: tentando ${aot_shards} shards ${aot_opt}..."
+        "$python" "$base/scripts/aot_local.py" \
+            --game "$game" \
+            --boot "$out/boot-linked.bin" \
+            --patches "$out/patches.bin" \
+            --out "$aot_dir" \
+            --compiler "$aot_compiler" \
+            --bundle-dir "$aot_bundle" \
+            --misses "$base/logs/aot-misses.log" \
+            --shards "$aot_shards" \
+            --opt="$aot_opt"
+        rc=$?
+        if [ "$rc" -eq 0 ] && [ -f "$aot_dir/libgow2018aot.so" ]; then
+            aot_ok=1
+            break
         fi
+        echo "AOT_PROGRESS: configuracao ${aot_shards} shards ${aot_opt} nao concluiu (rc=$rc)."
+    done
+    if [ "$aot_ok" = "1" ]; then
+        export LD_LIBRARY_PATH="$aot_cpu_dir:$LD_LIBRARY_PATH"
+        export BB_AOT="$aot_dir/libgow2018aot.so"
+        export BB_AOT_MISS_LOG="$base/logs/aot-misses.log"
+        export GOW3_AOT_ACTIVE=1
+        echo "AOT_PROGRESS: Iniciando jogo em ARM64 nativo (AOT)..."
     else
-        echo "AOT: compilacao falhou ou incompleta; usando FEX JIT como fallback." >&2
+        echo "AOT: todas as configuracoes falharam; usando FEX JIT como ultimo recurso." >&2
         echo "AOT_PROGRESS: Fallback para FEX JIT..."
     fi
 fi
