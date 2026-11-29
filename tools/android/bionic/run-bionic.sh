@@ -77,7 +77,7 @@ export GOW3_READBACK_LINEAR=${GOW3_READBACK_LINEAR:-0}
 # 2. FAULT_WINDOW: Aumenta a janela de dirty tracking de 4 KiB para 1024 KiB (1 MiB).
 #    Antes com 4 KiB gerava 46.000+ page faults e centenas de mprotect por frame!
 #    Com 1024 KiB, uma única falta resolve até 256 páginas, cortando write faults em 80-90%.
-export GOW3_FAULT_WINDOW=${GOW3_FAULT_WINDOW:-1024}
+export GOW3_FAULT_WINDOW=${GOW3_FAULT_WINDOW:-2048}
 
 # 3. Pipelines de cópia e uploads de buffer
 export GOW3_COPY_GPU_BUFFERS=${GOW3_COPY_GPU_BUFFERS:-1}
@@ -154,10 +154,6 @@ if [ "${GOW3_GAME_TITLE:-}" = "CUSA07408" ] || [ "${GOW3_PATCH_STATUS:-}" = "gow
     export GOW3_READBACKS=${GOW3_READBACKS:-1}
     export GOW3_ASYNC_BUFFER_READBACK=${GOW3_ASYNC_BUFFER_READBACK:-1}
     export GOW3_WRITE_FAULT_SYNC=${GOW3_WRITE_FAULT_SYNC:-2}
-    export GOW3_SHADOW_RATE=${GOW3_SHADOW_RATE:-0}
-    export GOW3_VOLFOG_RATE=${GOW3_VOLFOG_RATE:-2}
-    export GOW3_VOL3D_RATE=${GOW3_VOL3D_RATE:-2}
-    export GOW3_DESCRIPTOR_TEMPLATE=${GOW3_DESCRIPTOR_TEMPLATE:-1}
     # GMEM/sysmem chosen by Turnip per pass; export TU_DEBUG=sysmem to force the old path.
     [ -n "${TU_DEBUG:-}" ] && export TU_DEBUG
     export GOW3_ADPF=${GOW3_ADPF:-1}
@@ -169,7 +165,10 @@ if [ "${GOW3_GAME_TITLE:-}" = "CUSA07408" ] || [ "${GOW3_PATCH_STATUS:-}" = "gow
     export GOW3_HOT_PAGES=${GOW3_HOT_PAGES:-1}
     export GOW3_PREP_WORKERS=${GOW3_PREP_WORKERS:-2}
     export GOW3_PERF_DIAG=${GOW3_PERF_DIAG:-0}
-    export GOW3_FAULT_WINDOW=${GOW3_FAULT_WINDOW:-1024}
+    # 2 MiB write-fault window + 4 MiB read-download window + 3 GiB GC cap (prevents Android OOM)
+    export GOW3_FAULT_WINDOW=${GOW3_FAULT_WINDOW:-2048}
+    export GOW3_DOWNLOAD_WINDOW_MB=${GOW3_DOWNLOAD_WINDOW_MB:-4}
+    export GOW3_GC_BUDGET_MB=${GOW3_GC_BUDGET_MB:-3072}
     export GOW3_COPY_GPU_BUFFERS=${GOW3_COPY_GPU_BUFFERS:-1}
     export GOW3_ASYNC_SHADERS=${GOW3_ASYNC_SHADERS:-1}
     export GOW3_ASYNC_CAPTURE=${GOW3_ASYNC_CAPTURE:-1}
@@ -189,7 +188,7 @@ echo "GOW3_NATIVE_RESOLUTION: status=${GOW3_RESOLUTION_STATUS:-unknown} eboot_re
 echo "Game language: system_param=${GOW3_LANGUAGE:-1} (1=English, 7=Portuguese, 17=Portuguese-Brazil)"
 
 # Memory pool & refresh
-export GOW3_DMEM_MB=${GOW3_DMEM_MB:-0}; [ "${GOW3_DMEM_MB:-0}" -ge 5056 ] 2>/dev/null || export GOW3_DMEM_MB=7104
+export GOW3_DMEM_MB=${GOW3_DMEM_MB:-0}; [ "${GOW3_DMEM_MB:-0}" -ge 3072 ] 2>/dev/null || export GOW3_DMEM_MB=5056
 export GOW3_VBLANK_HZ=${GOW3_VBLANK_HZ:-0}; [ "${GOW3_VBLANK_HZ:-0}" -ge 1 ] 2>/dev/null || export GOW3_VBLANK_HZ=60
 echo "Texture integrity: title=${GOW3_GAME_TITLE:-unknown} version=${GOW3_GAME_VERSION:-unknown} patch=${GOW3_PATCH_STATUS:-unknown} shadows=${GOW3_SHADOWS_REQUESTED:-unknown}(${GOW3_SHADOWS_STATUS:-unknown}) readback_linear=${GOW3_READBACK_LINEAR:-0}(${GOW3_READBACK_LINEAR_SOURCE:-unknown}) deferred=${GOW3_DEFERRED_READBACK:-0} stale=${GOW3_STALE_READBACK:-0} dmem=${GOW3_DMEM_MB}MiB vblank=${GOW3_VBLANK_HZ}Hz turnip=${turnip}"
 

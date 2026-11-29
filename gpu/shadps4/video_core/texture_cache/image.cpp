@@ -105,7 +105,7 @@ void UniqueImage::Destroy() {
 void UniqueImage::Create(const vk::ImageCreateInfo& image_ci) {
     this->image_ci = image_ci;
     ASSERT(!image);
-    const VmaAllocationCreateInfo alloc_ci = {
+    VmaAllocationCreateInfo alloc_ci = {
         .flags = VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT,
         .usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE,
         .requiredFlags = 0,
@@ -119,6 +119,39 @@ void UniqueImage::Create(const vk::ImageCreateInfo& image_ci) {
     VmaAllocationInfo alloc_info{};
     VkResult result = vmaCreateImage(allocator, &image_ci_unsafe, &alloc_ci, &unsafe_image,
                                      &allocation, &alloc_info);
+    if (result == VK_ERROR_OUT_OF_DEVICE_MEMORY || result == VK_ERROR_OUT_OF_HOST_MEMORY) {
+        // gow2018 Android/Turnip: VK_EXT_memory_budget can reject WITHIN_BUDGET_BIT
+        // during streaming spikes even while system RAM is still available. Retry without
+        // the soft budget cap before failing.
+        alloc_ci.flags &= ~VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT;
+        result = vmaCreateImage(allocator, &image_ci_unsafe, &alloc_ci, &unsafe_image,
+                                &allocation, &alloc_info);
+    }
+    if (result == VK_ERROR_OUT_OF_DEVICE_MEMORY || result == VK_ERROR_OUT_OF_HOST_MEMORY) {
+        alloc_ci.usage = VMA_MEMORY_USAGE_AUTO;
+        result = vmaCreateImage(allocator, &image_ci_unsafe, &alloc_ci, &unsafe_image,
+                                &allocation, &alloc_info);
+    }
+    if (result != VK_SUCCESS) {
+        VmaBudget budgets[VK_MAX_MEMORY_HEAPS]{};
+        vmaGetHeapBudgets(allocator, budgets);
+        for (u32 heap = 0; heap < VK_MAX_MEMORY_HEAPS; ++heap) {
+            if (budgets[heap].budget == 0 && budgets[heap].usage == 0 &&
+                budgets[heap].statistics.allocationBytes == 0) {
+                continue;
+            }
+            LOG_ERROR(Render_Vulkan,
+                      "VMA heap {}: usage={} MiB budget={} MiB alloc={} MiB blocks={} MiB",
+                      heap, budgets[heap].usage >> 20, budgets[heap].budget >> 20,
+                      budgets[heap].statistics.allocationBytes >> 20,
+                      budgets[heap].statistics.blockBytes >> 20);
+        }
+        LOG_ERROR(Render_Vulkan,
+                  "vmaCreateImage failed ({}): {}x{}x{} fmt={} mips={} layers={}",
+                  vk::to_string(vk::Result{result}), image_ci.extent.width,
+                  image_ci.extent.height, image_ci.extent.depth,
+                  vk::to_string(image_ci.format), image_ci.mipLevels, image_ci.arrayLayers);
+    }
     ASSERT_MSG(result == VK_SUCCESS, "Failed allocating image with error {}",
                vk::to_string(vk::Result{result}));
     image = vk::Image{unsafe_image};
