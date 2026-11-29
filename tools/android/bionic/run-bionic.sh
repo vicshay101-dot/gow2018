@@ -227,6 +227,14 @@ if [ "$aot_enabled" = "1" ] && [ -f "$aot_cpu_dir/libgow3cpu.so" ] && [ -x "$aot
             --shards "$aot_shards" \
             --opt="$aot_opt"
         rc=$?
+        # Mirror the AOT state to shared storage so it can be read without root/run-as.
+        aot_share=/storage/emulated/0/Download/Logs/aot
+        mkdir -p "$aot_share" 2>/dev/null
+        tag="${aot_shards}-${aot_opt#-}"
+        cp -f "$aot_dir/aot-report.json" "$aot_share/report-$tag.json" 2>/dev/null
+        cp -f "$aot_dir/compile.txt" "$aot_share/compile-$tag.txt" 2>/dev/null
+        cp -f "$base/logs/aot-misses.log" "$aot_share/aot-misses.log" 2>/dev/null
+        echo "rc=$rc shards=$aot_shards opt=$aot_opt" > "$aot_share/last-attempt.txt" 2>/dev/null
         if [ "$rc" -eq 0 ] && [ -f "$aot_dir/libgow2018aot.so" ]; then
             aot_ok=1
             break
