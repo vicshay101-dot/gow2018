@@ -216,6 +216,8 @@ if [ "$aot_enabled" = "1" ] && [ -f "$aot_cpu_dir/libgow3cpu.so" ] && [ -x "$aot
         aot_shards=${att%%:*}
         aot_opt=${att#*:}
         echo "AOT_PROGRESS: tentando ${aot_shards} shards ${aot_opt}..."
+        rc=0
+        # "|| rc=$?" keeps "set -e" from aborting the launcher on exit 75 (stalled shard).
         "$python" "$base/scripts/aot_local.py" \
             --game "$game" \
             --boot "$out/boot-linked.bin" \
@@ -225,16 +227,15 @@ if [ "$aot_enabled" = "1" ] && [ -f "$aot_cpu_dir/libgow3cpu.so" ] && [ -x "$aot
             --bundle-dir "$aot_bundle" \
             --misses "$base/logs/aot-misses.log" \
             --shards "$aot_shards" \
-            --opt="$aot_opt"
-        rc=$?
+            --opt="$aot_opt" || rc=$?
         # Mirror the AOT state to shared storage so it can be read without root/run-as.
         aot_share=/storage/emulated/0/Download/Logs/aot
-        mkdir -p "$aot_share" 2>/dev/null
+        mkdir -p "$aot_share" 2>/dev/null || true
         tag="${aot_shards}-${aot_opt#-}"
-        cp -f "$aot_dir/aot-report.json" "$aot_share/report-$tag.json" 2>/dev/null
-        cp -f "$aot_dir/compile.txt" "$aot_share/compile-$tag.txt" 2>/dev/null
-        cp -f "$base/logs/aot-misses.log" "$aot_share/aot-misses.log" 2>/dev/null
-        echo "rc=$rc shards=$aot_shards opt=$aot_opt" > "$aot_share/last-attempt.txt" 2>/dev/null
+        cp -f "$aot_dir/aot-report.json" "$aot_share/report-$tag.json" 2>/dev/null || true
+        cp -f "$aot_dir/compile.txt" "$aot_share/compile-$tag.txt" 2>/dev/null || true
+        cp -f "$base/logs/aot-misses.log" "$aot_share/aot-misses.log" 2>/dev/null || true
+        echo "rc=$rc shards=$aot_shards opt=$aot_opt" > "$aot_share/last-attempt.txt" 2>/dev/null || true
         if [ "$rc" -eq 0 ] && [ -f "$aot_dir/libgow2018aot.so" ]; then
             aot_ok=1
             break

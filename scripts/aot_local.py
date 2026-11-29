@@ -471,7 +471,7 @@ def main() -> int:
                 proc.kill()
                 print(
                     f"AOT_PROGRESS: compilador sem progresso ha {int(stall_secs)}s; "
-                    "abortando e usando FEX JIT.",
+                    "abortando esta configuracao e tentando a proxima.",
                     flush=True,
                 )
                 break
