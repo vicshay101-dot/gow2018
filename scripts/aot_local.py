@@ -16,6 +16,8 @@ import re
 import shutil
 import struct
 import subprocess
+import queue
+import threading
 import sys
 
 MAGIC_G3 = b"G3PROBE5"
@@ -318,6 +320,20 @@ def main() -> int:
         # existing library until new misses reach GOW3_AOT_MISS_REBUILD (default 256).
         base_fp = build_fingerprint(staged_sha, comp_sha, args.opt, args.shards, [])
         miss_threshold = int(os.environ.get("GOW3_AOT_MISS_REBUILD", "256") or 256)
+        stall_mark = False
+        if report_path.is_file():
+            try:
+                prev = json.loads(report_path.read_text(encoding="utf-8"))
+                stall_mark = prev.get("status") == "compiler_stalled" and prev.get("fingerprint") == fp
+            except (OSError, ValueError):
+                stall_mark = False
+        if stall_mark and not os.environ.get("GOW3_AOT_RETRY"):
+            print(
+                "AOT_PROGRESS: compilacao travou antes neste mesmo estado; usando FEX JIT "
+                "(defina GOW3_AOT_RETRY=1 para tentar de novo).",
+                flush=True,
+            )
+            return 1
         if not args.force and so_path.is_file() and meta_path.is_file() and report_path.is_file():
             try:
                 old_report = json.loads(report_path.read_text(encoding="utf-8"))
@@ -429,14 +445,47 @@ def main() -> int:
             errors="replace",
         )
         assert proc.stdout is not None
-        for line in proc.stdout:
-            clean = line.rstrip("\r\n")
+        stall_secs = float(os.environ.get("GOW3_AOT_STALL_SECS", "900") or 900)
+        lines: "queue.Queue[str | None]" = queue.Queue()
+
+        def _pump() -> None:
+            assert proc.stdout is not None
+            for raw in proc.stdout:
+                lines.put(raw)
+            lines.put(None)
+
+        threading.Thread(target=_pump, daemon=True).start()
+        stalled = False
+        while True:
+            try:
+                raw = lines.get(timeout=stall_secs)
+            except queue.Empty:
+                # No output for stall_secs: the compiler is stuck on a shard. Kill it so the
+                # boot falls back to FEX instead of waiting forever.
+                stalled = True
+                proc.kill()
+                print(
+                    f"AOT_PROGRESS: compilador sem progresso ha {int(stall_secs)}s; "
+                    "abortando e usando FEX JIT.",
+                    flush=True,
+                )
+                break
+            if raw is None:
+                break
+            clean = raw.rstrip("\r\n")
             if clean:
                 print(clean, flush=True)
             prog = format_progress_line(clean)
             if prog:
                 print(prog, flush=True)
         rc = proc.wait()
+        if stalled:
+            rc = rc or 1
+            report["status"] = "compiler_stalled"
+            report["exit_code"] = rc
+            tmp_report.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+            os.replace(tmp_report, report_path)
+            return rc
         report["exit_code"] = rc
 
         if rc != 0:
