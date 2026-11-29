@@ -129,6 +129,35 @@ void UniqueImage::Create(const vk::ImageCreateInfo& image_ci) {
     VmaAllocationInfo alloc_info{};
     VkResult result = vmaCreateImage(allocator, &image_ci_unsafe, &alloc_ci, &unsafe_image,
                                      &allocation, &alloc_info);
+    if (result == VK_ERROR_OUT_OF_DEVICE_MEMORY) {
+        // The VMA budget is advisory: the device can still have room while the budget is spent
+        // (the device heap is shared with system memory on Adreno). Retry without the budget bit.
+        VmaAllocationCreateInfo retry_ci = alloc_ci;
+        retry_ci.flags = 0;
+        VkImage retry_image{};
+        VmaAllocationInfo retry_info{};
+        result = vmaCreateImage(allocator, &image_ci_unsafe, &retry_ci, &retry_image,
+                                &allocation, &retry_info);
+        if (result == VK_SUCCESS) {
+            LOG_WARNING(Render_Vulkan, "Image {}x{} allocated over the reported memory budget",
+                        image_ci.extent.width, image_ci.extent.height);
+            unsafe_image = retry_image;
+            alloc_info = retry_info;
+        }
+    }
+    if (result != VK_SUCCESS) {
+        // Log per-heap usage and budget so the next run shows whether memory is really exhausted.
+        VmaBudget budgets[VK_MAX_MEMORY_HEAPS]{};
+        vmaGetHeapBudgets(allocator, budgets);
+        for (uint32_t heap = 0; heap < VK_MAX_MEMORY_HEAPS; ++heap) {
+            if (budgets[heap].budget == 0) {
+                continue;
+            }
+            LOG_ERROR(Render_Vulkan, "Heap {}: usage {} MiB, budget {} MiB, allocated {} MiB", heap,
+                      budgets[heap].usage >> 20, budgets[heap].budget >> 20,
+                      budgets[heap].allocationBytes >> 20);
+        }
+    }
     ASSERT_MSG(result == VK_SUCCESS, "Failed allocating image with error {}",
                vk::to_string(vk::Result{result}));
     image = vk::Image{unsafe_image};
