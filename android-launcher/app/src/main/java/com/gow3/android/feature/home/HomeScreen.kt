@@ -216,9 +216,10 @@ private fun readAotReadyUnits(context: Context): Int? {
     }
 }
 
+// Clears the compiled library only. The misses log stays: it is what tells the next AOT build
+// which functions need native variants; deleting it made the rebuild miss them again.
 private fun clearAotCache(context: Context) {
     File(context.filesDir, "gow3port/aot").deleteRecursively()
-    File(context.filesDir, "gow3port/logs/aot-misses.log").delete()
 }
 
 @Composable
