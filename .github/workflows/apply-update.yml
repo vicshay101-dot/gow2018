@@ -2,7 +2,10 @@ name: Apply update zip
 
 on:
   push:
-    branches: [android]
+    branches:
+      - android
+      - experimental-bionic
+      - 'fix/**'
     paths:
       - gow2018-update.zip
 
@@ -13,10 +16,12 @@ permissions:
 jobs:
   apply:
     runs-on: ubuntu-24.04
+    env:
+      TARGET_BRANCH: ${{ github.ref_name }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: android
+          ref: ${{ github.ref_name }}
 
       - name: Unzip and apply source updates
         run: |
@@ -36,9 +41,10 @@ jobs:
             exit 0
           fi
           git commit -m "Apply Android diagnostics update"
-          git push origin HEAD:android
+          git push origin "HEAD:refs/heads/${TARGET_BRANCH}"
 
       - name: Start the APK build
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh workflow run bionic-apk.yml --ref android
+        run: gh workflow run bionic-apk.yml --ref "${TARGET_BRANCH}"
+        
