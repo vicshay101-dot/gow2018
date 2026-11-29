@@ -129,7 +129,7 @@ void UniqueImage::Create(const vk::ImageCreateInfo& image_ci) {
     VmaAllocationInfo alloc_info{};
     VkResult result = vmaCreateImage(allocator, &image_ci_unsafe, &alloc_ci, &unsafe_image,
                                      &allocation, &alloc_info);
-    if (result == VK_ERROR_OUT_OF_DEVICE_MEMORY) {
+    if (result == VK_ERROR_OUT_OF_DEVICE_MEMORY || result == VK_ERROR_OUT_OF_HOST_MEMORY) {
         // The VMA budget is advisory: the device can still have room while the budget is spent
         // (the device heap is shared with system memory on Adreno). Retry without the budget bit.
         VmaAllocationCreateInfo retry_ci = alloc_ci;
@@ -138,6 +138,11 @@ void UniqueImage::Create(const vk::ImageCreateInfo& image_ci) {
         VmaAllocationInfo retry_info{};
         result = vmaCreateImage(allocator, &image_ci_unsafe, &retry_ci, &retry_image,
                                 &allocation, &retry_info);
+        if (result == VK_ERROR_OUT_OF_DEVICE_MEMORY || result == VK_ERROR_OUT_OF_HOST_MEMORY) {
+            retry_ci.usage = VMA_MEMORY_USAGE_AUTO;
+            result = vmaCreateImage(allocator, &image_ci_unsafe, &retry_ci, &retry_image,
+                                    &allocation, &retry_info);
+        }
         if (result == VK_SUCCESS) {
             LOG_WARNING(Render_Vulkan, "Image {}x{} allocated over the reported memory budget",
                         image_ci.extent.width, image_ci.extent.height);
@@ -150,12 +155,15 @@ void UniqueImage::Create(const vk::ImageCreateInfo& image_ci) {
         VmaBudget budgets[VK_MAX_MEMORY_HEAPS]{};
         vmaGetHeapBudgets(allocator, budgets);
         for (uint32_t heap = 0; heap < VK_MAX_MEMORY_HEAPS; ++heap) {
-            if (budgets[heap].budget == 0) {
+            if (budgets[heap].budget == 0 && budgets[heap].usage == 0 &&
+                budgets[heap].statistics.allocationBytes == 0) {
                 continue;
             }
-            LOG_ERROR(Render_Vulkan, "Heap {}: usage {} MiB, budget {} MiB, allocated {} MiB", heap,
-                      budgets[heap].usage >> 20, budgets[heap].budget >> 20,
-                      budgets[heap].allocationBytes >> 20);
+            LOG_ERROR(Render_Vulkan,
+                      "Heap {}: usage {} MiB, budget {} MiB, allocated {} MiB, blocks {} MiB",
+                      heap, budgets[heap].usage >> 20, budgets[heap].budget >> 20,
+                      budgets[heap].statistics.allocationBytes >> 20,
+                      budgets[heap].statistics.blockBytes >> 20);
         }
     }
     ASSERT_MSG(result == VK_SUCCESS, "Failed allocating image with error {}",

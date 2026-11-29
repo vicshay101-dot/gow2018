@@ -1730,6 +1730,10 @@ void TextureCache::UntrackImageTail(ImageId image_id) {
 
 void TextureCache::GarbageCollectImages() {
     Gow3Stats::Timer gc_timer{Gow3Stats::t_gc};
+    static const u64 forced_budget = [] {
+        const char* env = std::getenv("GOW3_GC_BUDGET_MB");
+        return env ? std::strtoull(env, nullptr, 10) << 20 : 0;
+    }();
     if (instance.CanReportMemoryUsage()) {
         total_used_memory = instance.GetDeviceMemoryUsage();
         // gow3: on integrated GPUs (Steam Deck) the usage covers system-memory heaps holding
@@ -1737,19 +1741,22 @@ void TextureCache::GarbageCollectImages() {
         // ~1 GB after its 8 GB system reserve: usage stayed above the critical mark, so the
         // collector evicted images used two or three frames ago on every submission and wrote
         // GPU-written ones back. Compare with the driver's current budget instead.
-        // GOW3_GC_BUDGET_MB=N: this rule with a fixed budget on any GPU (tests on a desktop).
-        static const u64 forced_budget = [] {
-            const char* env = std::getenv("GOW3_GC_BUDGET_MB");
-            return env ? std::strtoull(env, nullptr, 10) << 20 : 0;
-        }();
+        // GOW3_GC_BUDGET_MB=N: caps the GC budget so eviction triggers before Android OOM.
         if (instance.IsIntegrated() || forced_budget) {
-            const u64 budget = forced_budget ? forced_budget : instance.GetDeviceMemoryBudgetNow();
+            const u64 driver_budget = instance.GetDeviceMemoryBudgetNow();
+            const u64 budget = (forced_budget && driver_budget)
+                                   ? std::min(forced_budget, driver_budget)
+                                   : (forced_budget ? forced_budget : driver_budget);
             if (budget != 0) {
                 trigger_gc_memory = budget / 10 * 7;
                 pressure_gc_memory = budget / 100 * 85;
                 critical_gc_memory = budget / 100 * 95;
             }
         }
+    } else if (forced_budget != 0) {
+        trigger_gc_memory = forced_budget / 10 * 7;
+        pressure_gc_memory = forced_budget / 100 * 85;
+        critical_gc_memory = forced_budget / 100 * 95;
     }
     if (total_used_memory < trigger_gc_memory) {
         return;
@@ -1763,9 +1770,12 @@ void TextureCache::GarbageCollectImages() {
     const auto configure = [&](bool allow_aggressive) {
         pressured = total_used_memory >= pressure_gc_memory;
         aggresive = allow_aggressive && total_used_memory >= critical_gc_memory;
-        ticks_to_destroy = aggresive ? 160 : pressured ? 80 : 16;
+        // gow2018: ForEachItemBelow(gc_tick - ticks_to_destroy) only visits images older than
+        // ticks_to_destroy. Under critical pressure use a shorter retention window so stale
+        // streaming textures are evicted before vmaCreateImage hits OOM.
+        ticks_to_destroy = aggresive ? 20 : pressured ? 60 : 160;
         ticks_to_destroy = std::min(ticks_to_destroy, gc_tick);
-        num_deletions = aggresive ? 40 : pressured ? 20 : 10;
+        num_deletions = aggresive ? 128 : pressured ? 48 : 16;
     };
     const auto clean_up = [&](ImageId image_id) {
         if (num_deletions == 0) {
