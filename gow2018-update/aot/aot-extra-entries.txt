@@ -1,0 +1,20 @@
+# Offsets de AOT miss (kind=patched) extraídos de aot-misses.log
+# Uso: bb-recomp --extra-entries aot-extra-entries.txt
+# image base 0x400000 — offsets relativos ao image
+0x2af9060
+0xcd670
+0x420720
+0x3939a0
+0x306350
+0x2d48f0
+0x3142e0
+0x4b2920
+0x2fc720
+0x3919c2
+0x2c87b0
+0x2bd980
+0x3041a0
+0x30a8e0
+0x3092d0
+0x432020
+0x41aa80

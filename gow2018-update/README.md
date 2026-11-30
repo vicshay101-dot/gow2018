@@ -1,64 +1,94 @@
-# God of War (2018) [CUSA07408] Android Port Update — Fork Release
+# gow2018-update — Correção do crash pós-logos (ShaderComp / Turnip)
 
-Esta atualização adapta a codebase original (que era restrita e hardcoded para `CUSA01715` / God of War III) para executar com desempenho pleno em **God of War (2018) — CUSA07408** no Android (ARM64) sobre Adreno 7xx/8xx com Turnip Vulkan.
+## Diagnóstico (android-game.log + aot-misses.log)
 
----
+O jogo **passa das logos**, começa a streamar assets (texpack, lodpack, soundbanks, .as, .wad) e renderiza frames (~29 FPS em 640×360 nativo → 1280×720), mas **morre com SIGSEGV** na thread `gow3:ShaderComp`:
 
-## 🔬 Diagnóstico de Engenharia dos Logs (`android-game.log`)
+```
+Host fault (signal 11) in .../libvulkan_freedreno.so+0xa1321c
+  thread='gow3:ShaderComp' tid=5013
+  fault_addr=0x800112806890
+```
 
-Na versão anterior, o jogo rodava a **~2 FPS** com tempos de frame entre **300ms e 700ms** (com picos de até 4668ms). A análise detalhada das chamadas de sistema, GPU waits e falhas de proteção revelou as causas exatas:
+Contexto no log:
 
-1. **`launch_env.py` forçava 1080p Nativo (`native-game-patch`)**:
-   - O script só validava o eboot do GoW 3 (`CUSA01715`).
-   - Ao detectar `CUSA07408`, o script caía no branch de fallback: `graphics['render_resolution'] = 'native'` e `updates['GOW3_RESOLUTION_STATUS'] = 'unsupported-eboot-native-fallback'`.
-   - Isso forçava o renderizador Vulkan a rodar em **1920×1080 nativo**, gerando 2650 draws e mais de 560 dispatches por frame.
+| Sintoma | Valor / observação |
+|--------|---------------------|
+| GPU | Turnip Adreno (TM) 735 (`adreno7xx`) |
+| Resolução | Native 640×360, output 1280×720 (fork ativo) |
+| Sombras / MB / SSR | Já desligados pelo fork |
+| RSS no crash | ~2842 MiB (MemAvailable caiu para ~2702 MiB) |
+| HOST MMAP FAILED | Dezenas de `errno=12 (Out of memory)` em `0x9900000000` |
+| Threads quentes | ShaderComp ×2 (~37–38%), DrawRec, TexStream, GpuComm |
+| AOT misses | Vários `kind=patched` (fallback CPU) — não são a causa do SIGSEGV no driver |
 
-2. **Tempestade de Write Faults (`GOW3_FAULT_WINDOW=4`)**:
-   - O `run-bionic.sh` exportava `GOW3_FAULT_WINDOW=4` (4 KiB = 1 página única).
-   - O GoW 2018 atualiza megabytes de uniform buffers e transform buffers a cada frame. Com uma janela de apenas 4KB, o runtime disparava **46.000+ page faults** e centenas de chamadas de `mprotect` por frame, bloqueando o `mmap_lock` do processo e travando os 48 threads por **210ms a 516ms**.
+Causa mais provável: **compilação concorrente de shaders no Turnip sob pressão de memória/VA**, com ponteiro inválido dentro do driver. O path de captura assíncrona de shaders + vários workers de draw/prepare agrava.
 
-3. **Overhead Crítico de Cópias (`GOW3_READBACK_LINEAR=1`)**:
-   - `run-bionic.sh` forçava `export GOW3_READBACK_LINEAR=1`.
-   - No `texture_cache.cpp`, qualquer imagem linear passava a ser baixada para a CPU via download queue síncrona.
-   - Isso adicionava **50–70ms de readback wait** e **76–154ms de host copies** por frame.
+## O que este update faz
 
-4. **Sombras Dinâmicas forçadas em `enabled`**:
-   - O patch de sombras só era aceito se o SHA256 do eboot fosse idêntico ao GoW 3. Para GoW 2018, as sombras ficavam sempre ativas, dobrando passes de geometria e shadow map allocations.
+Arquivos em `gow3port/`:
 
-5. **Ausência de Shader Disk Cache**:
-   - `MESA_SHADER_CACHE_DIR` não estava configurado no ambiente, obrigando o Turnip a recompilar todos os pipelines do zero a cada execução (pico de 3.4s em um único frame).
+1. **`gow3.ini`** — preset conservador para Adreno 7xx / Turnip:
+   - `dmem_mb=3072` (reduz reserva agressiva)
+   - `frame_limit=30`
+   - `draw_workers=1` / `compile_workers=1` (menos paralelismo no compilador)
+   - `deferred_readback=0`, `readback_linear=0`, `shadows=0`, `object_motion=0` (já estavam, reforça)
+   - `async_shader_capture=0` (evita a fila de captura que estava com waits altos)
+   - `cs_coalesce=1`, `hot_pages=1` mantidos
 
----
+2. **`gow3.env`** — variáveis de ambiente equivalentes + Turnip:
+   ```
+   TU_DEBUG=sysmem,nolrz
+   MESA_SHADER_CACHE_DIR=...
+   GOW3_GPU_CPU_BUDGET=compile=1,capture=0,android=1
+   GOW3_ASYNC_CAPTURE=0
+   GOW3_FAULT_WINDOW=1024
+   ```
 
-## 🛠️ Modificações Realizadas no Fork
+3. **`aot-extra-entries.txt`** — lista limpa dos offsets de AOT miss (`kind=patched`) para alimentar `bb-recomp --extra-entries` se você recompilar o AOT depois.
 
-### 1. `tools/android/bionic/run-bionic.sh`
-- `export GOW3_FAULT_WINDOW=1024`: amplia a janela de dirty tracking para 1 MiB (256 páginas por fault). Reduz o tempo de write faults em 80-90%.
-- `export GOW3_READBACK_LINEAR=0`: elimina o loop de download de texturas lineares.
-- `export MESA_SHADER_CACHE_DIR="$HOME/.cache/mesa_shader_cache"`: ativa o cache em disco de pipelines Vulkan.
-- `[ -f "$base/gow3.env" ] && . "$base/gow3.env"`: permite personalizações e overrides rápidos via `gow3.env`.
-- Adicionados defaults performáticos para `CUSA07408` (qHD 960×540, shadows=0, deferred_readback=0, stale_readback=0, async_shaders=1).
+## Como instalar no dispositivo
 
-### 2. `scripts/launch_env.py`
-- Adicionado suporte nativo para `CUSA07408` no chaveamento de resoluções diretas (`540p`, `720p`, etc.).
-- Não força mais `native` (1080p) quando o título for `CUSA07408`.
-- Reconhece o status de fork ativo (`gow2018-fork-active`), permitindo desativar sombras dinâmicas e aplicar flags de otimização de imagem.
+O zip deve ser extraído de forma que o conteúdo de `gow3port/` fique em:
 
-### 3. `gow3.default.ini` & `gow3.ini`
-- Configurado com preset direto de 540p (`render_resolution=540p`, `output_res=960x540`).
-- `frames_queued=2`: garante overlap de execução entre CPU (FEX JIT) e GPU (Turnip).
-- `disable_dynamic_shadows=1`, `deferred_readback=0`, `stale_readback=0`.
+```
+/data/user/0/<seu.package>/files/gow3port/
+```
 
-### 4. `gow3port/gow3.env`
-- Arquivo de overrides com as variáveis prontas para o runtime do jogo.
+(no log atual o package é `com.ludashi.aibench` e o path base é  
+`/data/user/0/com.ludashi.aibench/files/gow3port/`)
 
----
+Passos:
 
-## 🚀 Como Aplicar no Fork do GitHub
+1. Force-close do app.
+2. Extraia o zip (ou copie `gow3.ini` + `gow3.env` para o `gow3port/` do app).
+3. (Opcional) limpe o cache de shaders do Mesa se existir em `~/.cache/mesa_shader_cache` dentro do sandbox do app.
+4. Abra o jogo de novo e colete log se ainda crashar.
 
-Faça commit e push desses arquivos substituindo as versões correspondentes na raiz do seu repositório:
-- `tools/android/bionic/run-bionic.sh`
-- `tools/android/device/run-gow3.sh`
-- `scripts/launch_env.py`
-- `gow3.default.ini`
-- `gow3port/gow3.env`
+## Como aplicar no GitHub (vicshay101-dot/gow2018)
+
+Copie para a branch `android` (ou a branch que você usa):
+
+```
+gow2018-update/README.md          →  gow2018-update/README.md
+gow2018-update/gow3port/gow3.ini  →  gow3port/gow3.ini   (ou gow3.default.ini se preferir)
+gow2018-update/gow3port/gow3.env  →  gow3port/gow3.env
+gow2018-update/aot/aot-extra-entries.txt →  aot/aot-extra-entries.txt
+```
+
+Se o launcher já faz source de `gow3.env` no `run-bionic.sh` / `run-gow3.sh`, as variáveis entram automaticamente. Caso contrário, garanta no script de launch:
+
+```sh
+[ -f "$base/gow3.env" ] && . "$base/gow3.env"
+```
+
+## Se ainda crashar
+
+1. Teste `TU_DEBUG=sysmem,flushall` (mais lento, mais estável em vários Adreno 7xx/8xx).
+2. Reduza ainda mais: `dmem_mb=2048` e `compile_workers=0` (compile síncrono).
+3. Troque o Turnip (build mais recente de freedreno-CI / AdrenoTools) se o bundled estiver antigo.
+4. Envie o novo `android-game.log` completo (especialmente as linhas após o último Heartbeat e o backtrace do Host fault).
+
+## Observação
+
+Isto é mitigação de configuração. O SIGSEGV dentro de `libvulkan_freedreno.so` é bug do driver (ou de input inválido do runtime de shaders). As flags reduzem a superfície de crash enquanto o path de compile/captura não for endurecido no código.
