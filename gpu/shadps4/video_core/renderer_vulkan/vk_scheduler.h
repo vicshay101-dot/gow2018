@@ -5,6 +5,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <cstring>
 #include <condition_variable>
 #include <deque>
@@ -580,6 +581,9 @@ using SubmitFunc = Common::UniqueFunction<void, SubmitInfo&>;
 
 /// gow3: a block of deferred Vulkan commands. Commands are closures placed in
 /// fixed storage (no allocation per command) and run in order on the recording thread.
+/// Chunk space kept free so the command that uses an oversized RecordData blob shares its chunk.
+constexpr size_t RecordCommandRoom = 16 * 1024;
+
 class RecordChunk {
 public:
     static constexpr size_t Capacity = 128 * 1024;
@@ -625,6 +629,14 @@ public:
         }
         first = last = nullptr;
         used = 0;
+        blobs.clear();
+    }
+
+    /// Owns `bytes` for a command whose recorded data does not fit in the chunk. The blob lives
+    /// until the chunk's commands have executed, like the chunk storage itself.
+    void* OwnBlob(size_t bytes) {
+        blobs.push_back(std::make_unique<std::byte[]>(bytes));
+        return blobs.back().get();
     }
 
     [[nodiscard]] bool Empty() const noexcept {
@@ -645,6 +657,8 @@ private:
             __builtin_prefetch(storage + used + 448, 1, 3);
         }
     }
+
+    std::vector<std::unique_ptr<std::byte[]>> blobs; ///< oversized RecordData, see OwnBlob
 
     struct CommandBase {
         virtual ~CommandBase() = default;
@@ -767,7 +781,14 @@ public:
         if (!IsRecordingDeferred()) {
             return;
         }
-        ASSERT(bytes + 1024 <= RecordChunk::Capacity);
+        if (bytes + 1024 > RecordChunk::Capacity) {
+            // Larger than any chunk: RecordData() keeps it in a blob owned by this chunk. Only
+            // retire when the chunk has no room left for the command that follows.
+            if (CurrentChunk().Size() > RecordChunk::Capacity - RecordCommandRoom) {
+                RetireChunk();
+            }
+            return;
+        }
         if (RecordChunk::Capacity - CurrentChunk().Size() < bytes + 1024) {
             RetireChunk();
         }
@@ -782,8 +803,19 @@ public:
         }
         // Room for the data and the command that follows it, so both stay in one chunk.
         const size_t bytes = data.size_bytes();
-        ReserveRecordData(bytes + alignof(T));
-        auto* dst = static_cast<T*>(CurrentChunk().Allocate(bytes, alignof(T)));
+        void* storage = nullptr;
+        if (bytes + alignof(T) + 1024 > RecordChunk::Capacity) {
+            // gow3: copy batches and descriptor writes can exceed a chunk (128 KiB). A fresh
+            // chunk owns the copy, and the command that uses it is recorded right after.
+            if (CurrentChunk().Size() > RecordChunk::Capacity - RecordCommandRoom) {
+                RetireChunk();
+            }
+            storage = CurrentChunk().OwnBlob(bytes);
+        } else {
+            ReserveRecordData(bytes + alignof(T));
+            storage = CurrentChunk().Allocate(bytes, alignof(T));
+        }
+        auto* dst = static_cast<T*>(storage);
         std::memcpy(dst, data.data(), bytes);
         return {dst, data.size()};
     }
