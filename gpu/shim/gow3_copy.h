@@ -23,6 +23,7 @@ struct Item {
     void (*run)(const Item&);
     void* context;
     unsigned long long source, destination, size, extra;
+    bool merge_contiguous = false;
 };
 
 /// Queues a small copy in the calling thread's batch; the batch is started with Async() once it

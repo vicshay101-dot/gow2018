@@ -7,6 +7,7 @@
 #include "video_core/buffer_cache/copy_ranges.h"
 
 #include <deque>
+#include <mutex>
 #include <boost/container/small_vector.hpp>
 
 #include "common/interval_set.h"
@@ -197,6 +198,7 @@ private:
     StreamBuffer stream_buffer;
     Buffer gds_buffer;
     RangeSet gpu_modified_ranges;
+    std::mutex async_download_mutex;
     std::deque<AsyncDownload> pending_async_downloads;
     std::vector<std::pair<VAddr, VAddr>> hot_readback_windows;
 

@@ -4,7 +4,9 @@
 #pragma once
 
 #include <array>
+#include <deque>
 #include <memory>
+#include <mutex>
 #include <vector>
 
 #include "common/types.h"
@@ -73,17 +75,19 @@ private:
                                      VideoCore::MemoryType type);
     StagingBufferRef RequestLarge(u64 size, VideoCore::MemoryType type, bool deferred);
 
-    void TrimRing(Ring& ring);
-    void TrimLarge(std::vector<LargeBuffer>& cache);
+    void TrimRing(Ring& ring, u64 retained_blocks);
+    void TrimLarge(std::deque<LargeBuffer>& cache);
 
     void PublishStats() const;
 
     const Instance& instance;
     Scheduler& scheduler;
 
+    mutable std::mutex pool_mutex;
     std::array<Ring, NUM_TYPES> rings;
+    bool low_memory = false;
     u64 keep_blocks = 0; ///< gow3: ring blocks never trimmed
-    std::array<std::vector<LargeBuffer>, NUM_TYPES> large_caches;
+    std::array<std::deque<LargeBuffer>, NUM_TYPES> large_caches;
     u64 frame = 0;
 };
 

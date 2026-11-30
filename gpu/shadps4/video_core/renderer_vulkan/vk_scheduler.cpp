@@ -194,6 +194,7 @@ void Scheduler::SignalAfterHostCopies(std::function<void()> signal) {
         Gow3Copy::AfterCopies([signal = std::move(signal), done = std::move(done)] {
             signal();
             done->fetch_add(1, std::memory_order_release);
+            done->notify_all();
         });
     });
     KickRecording(true);
@@ -207,21 +208,24 @@ void Scheduler::WaitDeferredSignals() {
     }
     Gow3Stats::WaitTimer timer{Gow3Stats::host_copies_wait_ns};
     KickRecording(true);
-    while (deferred_signals_done->load(std::memory_order_acquire) < issued) {
-        // Helps the copy threads the signals wait for.
-        Gow3Copy::WaitAsync();
-        std::this_thread::yield();
+    if (Gow3Copy::Enabled()) {
+        Detail::WaitForHostCopySequence(*deferred_signals_done, issued);
+    } else {
+        while (deferred_signals_done->load(std::memory_order_acquire) < issued) {
+            // Helps the copy threads the signals wait for.
+            Gow3Copy::WaitAsync();
+            std::this_thread::yield();
+        }
     }
 }
 
 void Scheduler::WaitHostCopies() {
-    if (host_copies_done.load(std::memory_order_acquire) < host_copies_issued) {
+    const u64 issued = host_copies_issued;
+    if (host_copies_done.Value() < issued) {
         Gow3Stats::WaitTimer timer{Gow3Stats::host_copies_wait_ns};
         Gow3Stats::host_copy_waits.fetch_add(1, std::memory_order_relaxed);
         KickRecording(true);
-        while (host_copies_done.load(std::memory_order_acquire) < host_copies_issued) {
-            std::this_thread::yield();
-        }
+        host_copies_done.Wait(issued);
     }
     Gow3Stats::WaitTimer timer{Gow3Stats::copy_threads_wait_ns};
     Gow3Copy::WaitAsync();
@@ -236,7 +240,20 @@ void Scheduler::KickRecording(bool force) {
     direct_mode = false;
     // Batches of tens of KiB keep the queue handoff cheap relative to the work it carries.
     if (!force && full_chunks.empty() && CurrentChunk().Size() < 32 * 1024) {
+#ifdef __ANDROID__
+        static const bool early_copy_kick = [] {
+            const char* opt = std::getenv("GOW3_UB2_EARLY_COPY_KICK");
+            return !(opt && opt[0] == '0');
+        }();
+        const auto bytes = CurrentChunk().Size();
+        if (!early_copy_kick || bytes < 16 * 1024 ||
+            queued_chunks.load(std::memory_order_acquire) != 0 ||
+            host_copies_done.Value() >= host_copies_issued) {
+            return;
+        }
+#else
         return;
+#endif
     }
     if (full_chunks.empty() && CurrentChunk().Empty()) {
         return;
@@ -471,10 +488,13 @@ void Scheduler::SubmitExecution(SubmitInfo& info) {
     const vk::Semaphore timeline = work_semaphore.Handle();
     info.AddSignal(timeline, signal_value);
 
-    static constexpr std::array<vk::PipelineStageFlags, 2> wait_stage_masks = {
+    static constexpr std::array<vk::PipelineStageFlags, 4> wait_stage_masks = {
         vk::PipelineStageFlagBits::eAllCommands,
         vk::PipelineStageFlagBits::eColorAttachmentOutput,
+        vk::PipelineStageFlagBits::eAllCommands,
+        vk::PipelineStageFlagBits::eAllCommands,
     };
+    static_assert(wait_stage_masks.size() == std::tuple_size_v<decltype(info.wait_semas)>);
 
     const vk::TimelineSemaphoreSubmitInfo timeline_si = {
         .waitSemaphoreValueCount = info.num_wait_semas,

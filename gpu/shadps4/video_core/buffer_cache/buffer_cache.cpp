@@ -353,10 +353,17 @@ void BufferCache::ReadMemory(VAddr device_addr, u64 size, bool is_write, bool as
 }
 
 void BufferCache::RetireAsyncDownloads() {
-    while (!pending_async_downloads.empty() &&
-           scheduler.IsFree(pending_async_downloads.front().tick)) {
-        auto entry = std::move(pending_async_downloads.front());
-        pending_async_downloads.pop_front();
+    while (true) {
+        AsyncDownload entry;
+        {
+            std::scoped_lock lk{async_download_mutex};
+            if (pending_async_downloads.empty() ||
+                !scheduler.IsFree(pending_async_downloads.front().tick)) {
+                break;
+            }
+            entry = std::move(pending_async_downloads.front());
+            pending_async_downloads.pop_front();
+        }
         entry.staging.Invalidate();
         for (const auto& copy : entry.copies) {
             auto* dst_addr = std::bit_cast<u8*>(entry.arena_base + copy.srcOffset);
@@ -366,10 +373,14 @@ void BufferCache::RetireAsyncDownloads() {
         }
         staging_pool.FreeDeferred(entry.staging);
         bool still_pending = false;
-        for (const auto& other : pending_async_downloads) {
-            if (other.window_start < entry.window_end && entry.window_start < other.window_end) {
-                still_pending = true;
-                break;
+        {
+            std::scoped_lock lk{async_download_mutex};
+            for (const auto& other : pending_async_downloads) {
+                if (other.window_start < entry.window_end &&
+                    entry.window_start < other.window_end) {
+                    still_pending = true;
+                    break;
+                }
             }
         }
         const u64 win_size = entry.window_end - entry.window_start;
@@ -384,13 +395,21 @@ void BufferCache::SubmitAsyncDownloads() {
         return;
     }
     RetireAsyncDownloads();
-    if (hot_readback_windows.empty() || pending_async_downloads.size() >= 64) {
-        return;
+    std::vector<std::pair<VAddr, VAddr>> windows_snapshot;
+    {
+        std::scoped_lock lk{async_download_mutex};
+        if (hot_readback_windows.empty() || pending_async_downloads.size() >= 64) {
+            return;
+        }
+        windows_snapshot = hot_readback_windows;
     }
     constexpr u64 MaxAsyncBytes = 24_MB;
-    for (const auto& [win_start, win_end] : hot_readback_windows) {
-        if (pending_async_downloads.size() >= 64) {
-            break;
+    for (const auto& [win_start, win_end] : windows_snapshot) {
+        {
+            std::scoped_lock lk{async_download_mutex};
+            if (pending_async_downloads.size() >= 64) {
+                break;
+            }
         }
         const u64 win_size = win_end - win_start;
         if (!gpu_modified_ranges.Intersects(win_start, win_size)) {
@@ -441,14 +460,17 @@ void BufferCache::SubmitAsyncDownloads() {
             copy.dstOffset += download.offset;
         }
         runtime.CopyBuffer(arena, download.buffer, copies);
-        pending_async_downloads.push_back(AsyncDownload{
-            .window_start = win_start,
-            .window_end = win_end,
-            .arena_base = arena_base,
-            .tick = scheduler.CurrentTick(),
-            .staging = download,
-            .copies = std::move(copies),
-        });
+        {
+            std::scoped_lock lk{async_download_mutex};
+            pending_async_downloads.push_back(AsyncDownload{
+                .window_start = win_start,
+                .window_end = win_end,
+                .arena_base = arena_base,
+                .tick = scheduler.CurrentTick(),
+                .staging = download,
+                .copies = std::move(copies),
+            });
+        }
     }
 }
 
@@ -457,6 +479,7 @@ void BufferCache::DownloadMemory(const Buffer* arena, VAddr device_addr, u64 siz
     const VAddr window_end = device_addr + size;
     if (async_enabled) {
         RetireAsyncDownloads();
+        std::scoped_lock lk{async_download_mutex};
         bool known = false;
         for (const auto& [ws, we] : hot_readback_windows) {
             if (ws == device_addr && we == window_end) {
@@ -473,14 +496,17 @@ void BufferCache::DownloadMemory(const Buffer* arena, VAddr device_addr, u64 siz
     }
 
     u64 pending_tick = 0;
-    for (const auto& entry : pending_async_downloads) {
-        if (entry.window_start < window_end && device_addr < entry.window_end) {
-            for (const auto& copy : entry.copies) {
-                const VAddr copy_start = entry.arena_base + copy.srcOffset;
-                const VAddr copy_end = copy_start + copy.size;
-                if (copy_start < window_end && device_addr < copy_end) {
-                    pending_tick = std::max(pending_tick, entry.tick);
-                    break;
+    {
+        std::scoped_lock lk{async_download_mutex};
+        for (const auto& entry : pending_async_downloads) {
+            if (entry.window_start < window_end && device_addr < entry.window_end) {
+                for (const auto& copy : entry.copies) {
+                    const VAddr copy_start = entry.arena_base + copy.srcOffset;
+                    const VAddr copy_end = copy_start + copy.size;
+                    if (copy_start < window_end && device_addr < copy_end) {
+                        pending_tick = std::max(pending_tick, entry.tick);
+                        break;
+                    }
                 }
             }
         }
@@ -736,6 +762,7 @@ std::pair<const Buffer*, u64> BufferCache::ObtainBuffer(VAddr device_addr, u32 s
                             reinterpret_cast<u64>(stream_buffer.mapped_data.data() + *offset),
                         .size = size,
                         .extra = reinterpret_cast<u64>(static_cast<Buffer*>(&stream_buffer)),
+                        .merge_contiguous = true,
                     });
                     return {&stream_buffer, *offset};
                 }
@@ -1006,6 +1033,7 @@ const Buffer* BufferCache::UploadCopies(const Buffer* arena, std::span<vk::Buffe
                 .destination = reinterpret_cast<u64>(staging.mapped + copy.srcOffset),
                 .size = copy.size,
                 .extra = reinterpret_cast<u64>(staging.buffer),
+                .merge_contiguous = true,
             });
             copy.srcOffset += staging.offset;
             copy.dstOffset -= arena->cpu_addr;

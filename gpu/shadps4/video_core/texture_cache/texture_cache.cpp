@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <atomic>
+#include <cstring>
 #include <xxhash.h>
 #include "video_core/amdgpu/liverpool.h"
 
@@ -585,6 +586,8 @@ void TextureCache::InvalidateMemory(VAddr addr, size_t size) {
             // Modified region overlaps image, so the image was definitely accessed by this fault.
             // Untrack the image, so that the range is unprotected and the guest can write freely.
             InvalidateAlias(image);
+            // A confirmed CPU write invalidates the old contents hash as well as the GPU image.
+            image.hash = 0;
             image.flags |= ImageFlagBits::CpuDirty;
             UntrackImage(image_id);
         } else if (pages_end < image_end) {
@@ -728,30 +731,32 @@ ImageId TextureCache::ResolveDepthOverlap(const ImageInfo& requested_info, Bindi
         const auto new_image_id = slot_images.insert(instance, runtime, slot_image_views, new_info);
         RegisterImage(new_image_id);
 
-        // Inherit image usage
+        // SlotVector::insert may grow its contiguous storage and invalidate cache_image.
+        // Resolve the source ID *after* inserting the new image.
+        auto& source_after_insert = slot_images[cache_image_id];
         auto& new_image = slot_images[new_image_id];
-        new_image.usage = cache_image.usage;
+        new_image.usage = source_after_insert.usage;
         new_image.flags &= ~ImageFlagBits::Dirty;
         // When creating a depth buffer through overlap resolution don't clear it on first use.
         new_image.info.meta_info.htile_clear_mask = 0;
-        runtime.CopyColorAndDepth(&cache_image, &new_image);
-        new_image.alias_generation = cache_image.alias_generation;
+        runtime.CopyColorAndDepth(&source_after_insert, &new_image);
+        new_image.alias_generation = source_after_insert.alias_generation;
 
         const bool has_color_writer =
             binding == BindingType::Storage || binding == BindingType::RenderTarget ||
-            cache_image.usage.storage || cache_image.usage.render_target;
+            source_after_insert.usage.storage || source_after_insert.usage.render_target;
         const bool keep_paired_sibling =
             has_color_writer &&
-            cache_image.info.guest_address == requested_info.guest_address &&
-            cache_image.info.size == requested_info.size && bpp_match &&
-            cache_image.info.num_samples == 1 && requested_info.num_samples == 1 &&
-            cache_image.info.props.is_depth != requested_info.props.is_depth &&
-            !(cache_image.info.resources < requested_info.resources);
+            source_after_insert.info.guest_address == requested_info.guest_address &&
+            source_after_insert.info.size == requested_info.size && bpp_match &&
+            source_after_insert.info.num_samples == 1 && requested_info.num_samples == 1 &&
+            source_after_insert.info.props.is_depth != requested_info.props.is_depth &&
+            !(source_after_insert.info.resources < requested_info.resources);
         if (keep_paired_sibling) {
-            cache_image.paired_sibling = new_image_id;
-            cache_image.paired_sibling_uid = new_image.image_uid;
+            source_after_insert.paired_sibling = new_image_id;
+            source_after_insert.paired_sibling_uid = new_image.image_uid;
             new_image.paired_sibling = cache_image_id;
-            new_image.paired_sibling_uid = cache_image.image_uid;
+            new_image.paired_sibling_uid = source_after_insert.image_uid;
         } else {
             FreeImage(cache_image_id);
         }
@@ -1057,15 +1062,27 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_fmt) {
     std::scoped_lock lock{mutex};
 
     // A zeroed descriptor (unfilled slot or misread SRT entry) has no image at address 0.
-    // Reuse the last resolved image so the draw continues instead of stopping the game.
+    // Reuse the last resolved live image so the draw continues instead of stopping the game.
     if (info.guest_address == 0) {
         static std::atomic<u32> zero_addr_warnings{0};
         if (zero_addr_warnings.fetch_add(1, std::memory_order_relaxed) < 16) {
             LOG_WARNING(Render_Vulkan, "FindImage: zero guest address, reusing last image");
         }
-        ASSERT(last_resolved_image);
-        return last_resolved_image;
+        if (last_resolved_image && slot_images.is_allocated(last_resolved_image) &&
+            True(slot_images[last_resolved_image].flags & ImageFlagBits::Registered)) {
+            return last_resolved_image;
+        }
+        return ImageId{};
     }
+
+    const auto same_layout = [](const ImageInfo& a, const ImageInfo& b) {
+        return a.pitch == b.pitch && a.tile_mode == b.tile_mode &&
+               a.array_mode == b.array_mode && a.num_samples == b.num_samples &&
+               a.num_bits == b.num_bits && a.bank_swizzle == b.bank_swizzle &&
+               a.alt_tile == b.alt_tile && a.resources == b.resources &&
+               a.props.is_pow2 == b.props.is_pow2 &&
+               a.props.is_block == b.props.is_block;
+    };
 
     u64 key_hash = info.guest_address ^ info.guest_size << 17 ^ u64(info.pixel_format) << 40 ^
                    u64(info.size.width) << 24 ^ info.size.height ^ u64(desc.type) << 58 ^
@@ -1084,7 +1101,8 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_fmt) {
         return True(image.flags & ImageFlagBits::Registered) &&
                image.info.guest_address == info.guest_address &&
                image.info.guest_size == info.guest_size && image.info.size == info.size &&
-               image.info.pixel_format == info.pixel_format;
+               image.info.pixel_format == info.pixel_format &&
+               same_layout(image.info, info);
     };
     if ((cached.generation == registry_generation.load(std::memory_order_relaxed) || still_exact()) &&
         cached.address == info.guest_address &&
@@ -1092,6 +1110,12 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_fmt) {
         cached.format == info.pixel_format && cached.type == info.type &&
         cached.exact_fmt == exact_fmt && cached.binding == desc.type &&
         cached.needs_native == desc.needs_native && cached.levels == info.resources.levels && cached.layers == info.resources.layers &&
+        cached.pitch == info.pitch && cached.tile_mode == u32(info.tile_mode) &&
+        cached.array_mode == u32(info.array_mode) &&
+        cached.num_samples == info.num_samples && cached.num_bits == info.num_bits &&
+        cached.bank_swizzle == info.bank_swizzle && cached.alt_tile == info.alt_tile &&
+        cached.is_pow2 == bool(info.props.is_pow2) &&
+        cached.is_block == bool(info.props.is_block) &&
         !Gow3Toggle::Disabled(Gow3Toggle::FindImageCache)) {
         Image& image = slot_images[cached.image_id];
         image.tick_accessed_last = scheduler.CurrentTick();
@@ -1122,6 +1146,9 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_fmt) {
             continue;
         }
         if (cache_image.info.size != info.size) {
+            continue;
+        }
+        if (!same_layout(cache_image.info, info)) {
             continue;
         }
         if (!IsVulkanFormatCompatible(cache_image.info.pixel_format, info.pixel_format) ||
@@ -1261,6 +1288,15 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_fmt) {
         .needs_native = desc.needs_native,
         .levels = info.resources.levels,
         .layers = info.resources.layers,
+        .pitch = info.pitch,
+        .tile_mode = u32(info.tile_mode),
+        .array_mode = u32(info.array_mode),
+        .num_samples = info.num_samples,
+        .num_bits = info.num_bits,
+        .bank_swizzle = info.bank_swizzle,
+        .alt_tile = info.alt_tile,
+        .is_pow2 = bool(info.props.is_pow2),
+        .is_block = bool(info.props.is_block),
         .generation = registry_generation.load(std::memory_order_relaxed),
         .image_id = image_id,
         .view_mip = view_mip,
@@ -1318,7 +1354,9 @@ ImageView& TextureCache::FindTexture(ImageId image_id, const ImageDesc& desc, Vi
         PublishAliasWrite(image_id);
     }
     if (memo && !Gow3Toggle::Disabled(Gow3Toggle::TextureViewMemo)) {
-        if (memo->image_id == image_id && memo->backing == image.backing && memo->view_id) {
+        if (memo->image_id == image_id && image.backing && memo->backing == image.backing &&
+            memo->view_id && ((image.backing->num_samples > 1) == (image.info.num_samples > 1)) &&
+            slot_image_views[memo->view_id].info == desc.view_info) {
             return slot_image_views[memo->view_id];
         }
         ImageView& view = image.FindView(desc.view_info);
@@ -1446,10 +1484,11 @@ ImageView& TextureCache::FindDepthTarget(ImageId image_id, const ImageDesc& desc
         }
         Image& stencil_image = slot_images[stencil_id];
         TouchImage(stencil_image);
-        stencil_image.AssociateDepth(image_id, image.image_uid);
+        // Stencil insertion can grow SlotVector and relocate 'image'; re-index by ID.
+        stencil_image.AssociateDepth(image_id, slot_images[image_id].image_uid);
     }
 
-    return image.FindView(desc.view_info, false);
+    return slot_images[image_id].FindView(desc.view_info, false);
 }
 
 void TextureCache::RefreshImage(Image& image) {
@@ -1465,17 +1504,10 @@ void TextureCache::RefreshImage(Image& image) {
 
     if (True(image.flags & ImageFlagBits::MaybeCpuDirty) &&
         False(image.flags & ImageFlagBits::CpuDirty)) {
-        // The image size should be less than page size to be considered MaybeCpuDirty
-        // So this calculation should be very uncommon and reasonably fast
-        // For now we'll just check up to 64 first pixels
-        const auto addr = std::bit_cast<u8*>(image.info.guest_address);
-        const u32 w = std::min(image.info.size.width, u32(8));
-        const u32 h = std::min(image.info.size.height, u32(8));
-
-        const u32 s_w = image.info.props.is_block ? Common::DivCeil(w, 4u) : w;
-        const u32 s_h = image.info.props.is_block ? Common::DivCeil(h, 4u) : h;
-        const u32 size = s_w * s_h * (image.info.num_bits / 8);
-        const u64 hash = XXH3_64bits(addr, size);
+        // MaybeCpuDirty is used only when an image fits inside the single untracked page.
+        // Hash the whole guest allocation so writes outside the first 8x8 texels are caught.
+        const auto addr = std::bit_cast<const u8*>(image.info.guest_address);
+        const u64 hash = XXH3_64bits(addr, image.info.guest_size);
         if (image.hash == hash) {
             image.flags &= ~ImageFlagBits::MaybeCpuDirty;
             return;
@@ -1730,6 +1762,10 @@ void TextureCache::UntrackImageTail(ImageId image_id) {
 
 void TextureCache::GarbageCollectImages() {
     Gow3Stats::Timer gc_timer{Gow3Stats::t_gc};
+    static const bool low_memory = [] {
+        const char* profile = std::getenv("GOW3_ANDROID_8GB_MEMORY");
+        return profile && std::strcmp(profile, "1") == 0;
+    }();
     static const u64 forced_budget = [] {
         const char* env = std::getenv("GOW3_GC_BUDGET_MB");
         return env ? std::strtoull(env, nullptr, 10) << 20 : 0;
@@ -1742,8 +1778,12 @@ void TextureCache::GarbageCollectImages() {
         // collector evicted images used two or three frames ago on every submission and wrote
         // GPU-written ones back. Compare with the driver's current budget instead.
         // GOW3_GC_BUDGET_MB=N: caps the GC budget so eviction triggers before Android OOM.
-        if (instance.IsIntegrated() || forced_budget) {
-            const u64 driver_budget = instance.GetDeviceMemoryBudgetNow();
+        if (instance.IsIntegrated() || forced_budget || low_memory) {
+            u64 driver_budget = instance.GetDeviceMemoryBudgetNow();
+            constexpr u64 low_memory_headroom = 384_MB;
+            if (low_memory && !forced_budget && driver_budget > low_memory_headroom + 512_MB) {
+                driver_budget -= low_memory_headroom;
+            }
             const u64 budget = (forced_budget && driver_budget)
                                    ? std::min(forced_budget, driver_budget)
                                    : (forced_budget ? forced_budget : driver_budget);
@@ -1764,15 +1804,13 @@ void TextureCache::GarbageCollectImages() {
     std::scoped_lock lock{mutex};
     bool pressured = false;
     bool aggresive = false;
+    bool clean_only = false;
     u64 ticks_to_destroy = 0;
     size_t num_deletions = 0;
 
     const auto configure = [&](bool allow_aggressive) {
         pressured = total_used_memory >= pressure_gc_memory;
         aggresive = allow_aggressive && total_used_memory >= critical_gc_memory;
-        // gow2018: ForEachItemBelow(gc_tick - ticks_to_destroy) only visits images older than
-        // ticks_to_destroy. Under critical pressure use a shorter retention window so stale
-        // streaming textures are evicted before vmaCreateImage hits OOM.
         ticks_to_destroy = aggresive ? 20 : pressured ? 60 : 160;
         ticks_to_destroy = std::min(ticks_to_destroy, gc_tick);
         num_deletions = aggresive ? 128 : pressured ? 48 : 16;
@@ -1781,8 +1819,14 @@ void TextureCache::GarbageCollectImages() {
         if (num_deletions == 0) {
             return true;
         }
-        --num_deletions;
+        if (image_id == last_resolved_image) {
+            return false;
+        }
         auto& image = slot_images[image_id];
+        if (clean_only && True(image.flags & ImageFlagBits::GpuModified)) {
+            return false;
+        }
+        --num_deletions;
         ResolveReadbacks(image.info.guest_address, image.info.guest_size, true,
                          ReadbackSource::CacheCleanup);
         const bool download = image.SafeToDownload();
@@ -1816,6 +1860,21 @@ void TextureCache::GarbageCollectImages() {
         }
         return false;
     };
+
+    if ((low_memory || forced_budget != 0) && total_used_memory >= pressure_gc_memory) {
+        // Reclaim recently unused clean images before forcing synchronous writebacks.
+        configure(true);
+        clean_only = true;
+        const u64 min_age = aggresive ? 4 : 12;
+        num_deletions = aggresive ? 96 : 32;
+        if (gc_tick >= min_age) {
+            lru_cache.ForEachItemBelow(gc_tick - min_age, clean_up);
+        }
+        clean_only = false;
+        if (total_used_memory < trigger_gc_memory) {
+            return;
+        }
+    }
 
     // Try to remove anything old enough and not high priority.
     configure(false);
@@ -1904,6 +1963,9 @@ void TextureCache::TouchImage(const Image& image) {
 }
 
 void TextureCache::DeleteImage(ImageId image_id) {
+    if (last_resolved_image == image_id) {
+        last_resolved_image = ImageId{};
+    }
     Image& image = slot_images[image_id];
     CancelReadbacks(image.info.guest_address, image.info.guest_size);
     ASSERT_MSG(!image.IsTracked(), "Image was not untracked");

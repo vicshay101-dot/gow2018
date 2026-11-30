@@ -149,7 +149,8 @@ def derive(game, config, state_path, env):
         updates['GOW3_HOT_PAGES'] = env.get('GOW3_HOT_PAGES', '1')
         updates['GOW3_WRITE_FAULT_SYNC'] = env.get('GOW3_WRITE_FAULT_SYNC', '2')
         updates['GOW3_DOWNLOAD_WINDOW_MB'] = env.get('GOW3_DOWNLOAD_WINDOW_MB', '4')
-        updates['GOW3_GC_BUDGET_MB'] = env.get('GOW3_GC_BUDGET_MB', '3072')
+        updates['GOW3_ANDROID_8GB_MEMORY'] = env.get('GOW3_ANDROID_8GB_MEMORY', '1')
+        updates['GOW3_GC_BUDGET_MB'] = env.get('GOW3_GC_BUDGET_MB', '1536')
         # Turnip: let the driver pick GMEM (tiled) vs sysmem per render pass instead of
         # forcing sysmem for every pass (GPU-tick waits were ~20% of the frame).
         # TU_DEBUG=sysmem restores the old behaviour.
