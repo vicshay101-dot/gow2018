@@ -96,13 +96,67 @@ static void *allocate(size_t size) {
 #endif
     return p;
 }
-/* The PS4 loads the main executable at 0x400000 (shadPS4: ExecutableLoadBase in core/module.cpp), and
- * GoW 2018 relies on it: it keeps pointers to its own image globals in 32-bit fields and reads them back
- * sign-extended (e.g. `movslq 0x18(%r14),%r12` in the Wwise AK::IOThread at image+0x385621). With the image
- * at 0x800104000 those pointers lose bit 35 and the thread faults (signal 11), freezing the game. Map the
- * image there when the address is free; fall back to the old placement otherwise. An empty file
- * /sdcard/Download/gow2018_high_image (or GOW3_HIGH_IMAGE=1) restores the old placement. */
+/* GoW 2018 sign-extends 32-bit pointers to its own image (e.g. `movslq 0x18(%r14),%r12`
+ * in the Wwise AK::IOThread), so the image must stay below 2 GiB. */
 #define PS4_EXECUTABLE_BASE UINT64_C(0x400000)
+#define GUEST_IMAGE_LIMIT UINT64_C(0x80000000)
+#ifndef MAP_FIXED_NOREPLACE
+#define MAP_FIXED_NOREPLACE 0x100000
+#endif
+
+#ifndef _WIN32
+static void *map_image_at(uintptr_t address, size_t size) {
+    void *want = (void *)address;
+    void *p = mmap(want, size, PROT_READ | PROT_WRITE,
+                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+    if (p == MAP_FAILED && errno == EINVAL) {
+        p = mmap(want, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (p != MAP_FAILED && p != want) {
+            munmap(p, size);
+            errno = EEXIST;
+            return MAP_FAILED;
+        }
+    }
+    if (p == want) return p;
+    if (p != MAP_FAILED) munmap(p, size);
+    return MAP_FAILED;
+}
+
+static void *map_image_below_limit(size_t size) {
+    if (size > GUEST_IMAGE_LIMIT - PS4_EXECUTABLE_BASE) return NULL;
+    FILE *maps = fopen("/proc/self/maps", "r");
+    if (!maps) return NULL;
+
+    uintptr_t cursor = PS4_EXECUTABLE_BASE;
+    char line[512];
+    while (fgets(line, sizeof(line), maps)) {
+        unsigned long start, end;
+        if (sscanf(line, "%lx-%lx", &start, &end) != 2 || end <= cursor) continue;
+        if (start >= GUEST_IMAGE_LIMIT) break;
+
+        uintptr_t gap_end = start < GUEST_IMAGE_LIMIT ? start : GUEST_IMAGE_LIMIT;
+        if (cursor < gap_end && size <= gap_end - cursor) {
+            void *p = map_image_at(cursor, size);
+            if (p != MAP_FAILED) {
+                fclose(maps);
+                return p;
+            }
+        }
+
+        uintptr_t mapped_end = end < GUEST_IMAGE_LIMIT ? end : GUEST_IMAGE_LIMIT;
+        cursor = (mapped_end + page_size - 1) & ~(uintptr_t)(page_size - 1);
+        if (cursor >= GUEST_IMAGE_LIMIT) break;
+    }
+    fclose(maps);
+
+    if (size <= GUEST_IMAGE_LIMIT - cursor) {
+        void *p = map_image_at(cursor, size);
+        if (p != MAP_FAILED) return p;
+    }
+    return NULL;
+}
+#endif
+
 static void *allocate_image(size_t size) {
 #ifndef _WIN32
     const char *env=getenv("GOW3_HIGH_IMAGE");
@@ -110,39 +164,13 @@ static void *allocate_image(size_t size) {
     if (opt) fclose(opt);
     if (opt || (env && *env && strcmp(env,"0"))) {
         printf("Image placement: PS4 base 0x400000 disabled by %s\n", opt ? "gow2018_high_image" : "GOW3_HIGH_IMAGE");
-    } else if (PS4_EXECUTABLE_BASE+size<=UINT64_C(0x80000000)) {
-        int first_err=0;
-        for (uint64_t cand=PS4_EXECUTABLE_BASE; cand+size<=UINT64_C(0x80000000);
-             cand = (cand==PS4_EXECUTABLE_BASE) ? UINT64_C(0x04000000) : cand+UINT64_C(0x01000000)) {
-            void *want=(void *)(uintptr_t)cand;
-#ifdef MAP_FIXED_NOREPLACE
-            void *p=mmap(want,size,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED_NOREPLACE,-1,0);
-#else
-            void *p=mmap(want,size,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
-#endif
-            if (p==want) {
-                if (cand==PS4_EXECUTABLE_BASE) {
-                    printf("Image placement: PS4 executable base 0x400000\n");
-                } else {
-                    printf("Image placement: 0x400000 unavailable (errno=%d), mapped 31-bit base 0x%llx\n",
-                           first_err, (unsigned long long)cand);
-                }
-                return p;
-            }
-            int err=errno;
-            if (!first_err) first_err=(p==MAP_FAILED ? err : 0);
-            if (p!=MAP_FAILED) {
-#ifndef MAP_FIXED_NOREPLACE
-                if ((uint64_t)(uintptr_t)p+size<=UINT64_C(0x80000000)) {
-                    printf("Image placement: 0x400000 unavailable (errno=%d), mapped 31-bit base 0x%llx\n",
-                           first_err, (unsigned long long)(uintptr_t)p);
-                    return p;
-                }
-#endif
-                munmap(p,size); /* kernels without MAP_FIXED_NOREPLACE treat it as a hint */
-            }
+    } else {
+        void *p = map_image_below_limit(size);
+        if (p) {
+            printf("Image placement: guest low address %p (preferred 0x400000)\n", p);
+            return p;
         }
-        printf("Image placement: 0x400000..0x80000000 unavailable (errno=%d), using the guest low area\n", first_err);
+        fail("cannot map game image below 2 GiB; its sign-extended pointers would be invalid");
     }
 #endif
     return allocate(size);
