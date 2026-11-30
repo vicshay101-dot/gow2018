@@ -160,7 +160,7 @@ def derive(game, config, state_path, env):
         updates['GOW3_VOLFOG_RATE'] = env.get('GOW3_VOLFOG_RATE', '1')
         updates['GOW3_VOL3D_RATE'] = env.get('GOW3_VOL3D_RATE', '1')
         updates['GOW3_DESCRIPTOR_TEMPLATE'] = env.get('GOW3_DESCRIPTOR_TEMPLATE', '0')
-        updates['GOW3_PREP_WORKERS'] = env.get('GOW3_PREP_WORKERS', '2')
+        updates['GOW3_PREP_WORKERS'] = env.get('GOW3_PREP_WORKERS', '0')
         updates['GOW3_FAULT_WINDOW'] = env.get('GOW3_FAULT_WINDOW', '2048')
         updates['GOW3_COPY_GPU_BUFFERS'] = '1'
         updates['GOW3_ASYNC_SHADERS'] = '1'
