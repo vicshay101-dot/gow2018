@@ -4,6 +4,9 @@
 #include <atomic>
 #include <cstring>
 #include <xxhash.h>
+#include <string>
+#include <limits>
+#include <fstream>
 #include "video_core/amdgpu/liverpool.h"
 
 #include "gow3_toggles.h"
@@ -1760,6 +1763,30 @@ void TextureCache::UntrackImageTail(ImageId image_id) {
     tracker.UpdatePageWatchers<false>(addr, size);
 }
 
+// gow3: MemAvailable from /proc/meminfo, in bytes (0 when unreadable).
+static u64 SystemAvailableBytes() {
+    std::ifstream meminfo("/proc/meminfo");
+    std::string key;
+    while (meminfo >> key) {
+        if (key == "MemAvailable:") {
+            u64 kb = 0;
+            meminfo >> kb;
+            return kb << 10;
+        }
+        meminfo.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
+    }
+    return 0;
+}
+
+// gow3: memory kept free for the system when the GC budget is capped (GOW3_GC_HEADROOM_MB).
+static u64 GcHeadroomBytes() {
+    static const u64 headroom = [] {
+        const char* env = std::getenv("GOW3_GC_HEADROOM_MB");
+        return (env ? std::strtoull(env, nullptr, 10) : 384) << 20;
+    }();
+    return headroom;
+}
+
 void TextureCache::GarbageCollectImages() {
     Gow3Stats::Timer gc_timer{Gow3Stats::t_gc};
     static const bool low_memory = [] {
@@ -1783,6 +1810,19 @@ void TextureCache::GarbageCollectImages() {
             constexpr u64 low_memory_headroom = 384_MB;
             if (low_memory && !forced_budget && driver_budget > low_memory_headroom + 512_MB) {
                 driver_budget -= low_memory_headroom;
+            }
+            // gow3: on Android the driver budget is the Vulkan heap size, shared with the whole
+            // system (6.7 GB reported while MemAvailable was under 1 GB, and allocations failed
+            // with ErrorOutOfDeviceMemory well inside the budget). Cap it at what the process can
+            // still take: what we already hold plus what the system can give back, minus headroom.
+            if (const u64 available = SystemAvailableBytes(); available != 0) {
+                const u64 headroom = GcHeadroomBytes();
+                const u64 physical_cap =
+                    std::max<u64>(total_used_memory + available - std::min(available, headroom),
+                                  512_MB);
+                if (driver_budget == 0 || physical_cap < driver_budget) {
+                    driver_budget = physical_cap;
+                }
             }
             const u64 budget = (forced_budget && driver_budget)
                                    ? std::min(forced_budget, driver_budget)
