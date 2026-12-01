@@ -975,6 +975,9 @@ int main(int argc, char **argv) {
     sigemptyset(&sa.sa_mask);
     sigaction(SIGSEGV, &sa, NULL); sigaction(SIGILL, &sa, NULL); sigaction(SIGBUS, &sa, NULL);
     sigaction(SIGTRAP, &sa, NULL); /* int 0x41 may surface as a trap when left in place */
+    /* A guest abort() (its libc assert/exception path) used to die with nothing but "Aborted "
+     * in the log, and SIGFPE would too: report them with the same guest state as a fault. */
+    sigaction(SIGABRT, &sa, NULL); sigaction(SIGFPE, &sa, NULL);
     Dl_info self_info;
     if (dladdr((void *)main,&self_info)) exe_base=(uintptr_t)self_info.dli_fbase;
     struct sigaction dump = {0}; dump.sa_sigaction = thread_dump; dump.sa_flags = SA_SIGINFO|SA_RESTART;

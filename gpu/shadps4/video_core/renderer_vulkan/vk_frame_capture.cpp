@@ -172,10 +172,13 @@ void Write(VAddr presented) {
 void FrameCapture::OnFlip(VAddr presented_address) {
     last_presented.store(presented_address, std::memory_order_relaxed);
     const auto flip_number = flips.fetch_add(1, std::memory_order_release) + 1;
-    // gow3: capture one frame automatically at flip 300 and 900 (GOW3_AUTO_CAPTURE=0 disables).
+    // gow3: the automatic frame dump is a diagnostic and stays off unless GOW3_AUTO_CAPTURE=1.
+    // It records every bound buffer on the GPU thread, and one run armed it at flip 100 and died
+    // with "Aborted " before writing anything. Trigger a capture with the file named by
+    // GOW3_CAPTURE_TRIGGER or from the in-game menu instead.
     static const bool auto_capture = [] {
         const char* v = std::getenv("GOW3_AUTO_CAPTURE");
-        return !v || v[0] != '0';
+        return v && v[0] == '1';
     }();
     if (auto_capture && (flip_number == 100 || flip_number == 300 || flip_number == 600 || flip_number == 1200)) {
         requested.store(true, std::memory_order_release);
