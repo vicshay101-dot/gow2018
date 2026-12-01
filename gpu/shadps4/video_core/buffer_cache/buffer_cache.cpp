@@ -25,6 +25,9 @@
 
 #include <vk_mem_alloc.h>
 
+/* gow3: GPU memory by kind, read by the loader's heartbeat (see gow3gpu_stat). */
+extern "C" unsigned long long gow3_stat_buffer_resident;
+
 namespace VideoCore {
 
 static constexpr size_t GDS_BUFFER_SIZE = 64_KB;
@@ -982,6 +985,7 @@ void BufferCache::EnsureResident(const Buffer* arena, u64 first_block, u64 last_
         .memoryTypeIndex = arena_memory_type_index,
     };
     const auto device_memory = Vulkan::Check(instance.GetDevice().allocateMemory(alloc_info));
+    __atomic_add_fetch(&gow3_stat_buffer_resident, alloc_info.allocationSize, __ATOMIC_RELAXED);
 
     boost::container::small_vector<vk::BufferCopy, 8> copies;
     const auto staging =

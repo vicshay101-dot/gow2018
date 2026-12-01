@@ -15,6 +15,9 @@
 
 #include <vk_mem_alloc.h>
 
+/* gow3: GPU memory by kind, read by the loader's heartbeat (see gow3gpu_stat). */
+extern "C" unsigned long long gow3_stat_image_bytes;
+
 namespace VideoCore {
 
 using namespace Vulkan;
@@ -101,14 +104,17 @@ static vk::FormatFeatureFlags2 FormatFeatureFlags(const vk::ImageUsageFlags usag
 UniqueImage::~UniqueImage() {
     if (image) {
         vmaDestroyImage(allocator, image, allocation);
+        __atomic_sub_fetch(&gow3_stat_image_bytes, size_bytes, __ATOMIC_RELAXED);
     }
 }
 
 void UniqueImage::Destroy() {
     if (image) {
         vmaDestroyImage(allocator, image, allocation);
+        __atomic_sub_fetch(&gow3_stat_image_bytes, size_bytes, __ATOMIC_RELAXED);
         image = vk::Image{};
         allocation = {};
+        size_bytes = 0;
     }
 }
 
@@ -151,7 +157,13 @@ void UniqueImage::Create(const vk::ImageCreateInfo& image_ci) {
         }
     }
     if (result != VK_SUCCESS) {
-        // Log per-heap usage and budget so the next run shows whether memory is really exhausted.
+        // Log what was requested and per-heap usage/budget so the next run shows whether memory
+        // is really exhausted or the descriptor asked for an impossible image.
+        LOG_ERROR(Render_Vulkan,
+                  "Failed image {}x{}x{} {} with {} mips, {} layers, {} samples",
+                  image_ci.extent.width, image_ci.extent.height, image_ci.extent.depth,
+                  vk::to_string(image_ci.format), image_ci.mipLevels, image_ci.arrayLayers,
+                  vk::to_string(image_ci.samples));
         VmaBudget budgets[VK_MAX_MEMORY_HEAPS]{};
         vmaGetHeapBudgets(allocator, budgets);
         for (uint32_t heap = 0; heap < VK_MAX_MEMORY_HEAPS; ++heap) {
@@ -170,6 +182,7 @@ void UniqueImage::Create(const vk::ImageCreateInfo& image_ci) {
                vk::to_string(vk::Result{result}));
     image = vk::Image{unsafe_image};
     size_bytes = alloc_info.size;
+    __atomic_add_fetch(&gow3_stat_image_bytes, size_bytes, __ATOMIC_RELAXED);
 }
 
 Image::Image(const Vulkan::Instance& instance, Vulkan::Runtime& runtime_,

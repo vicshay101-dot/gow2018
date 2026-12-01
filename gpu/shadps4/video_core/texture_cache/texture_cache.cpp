@@ -28,6 +28,9 @@
 #include "video_core/texture_cache/host_compatibility.h"
 #include "video_core/texture_cache/texture_cache.h"
 #include <vulkan/vulkan_format_traits.hpp>
+
+/* gow3: GPU memory by kind, read by the loader's heartbeat (see gow3gpu_stat). */
+extern "C" unsigned long long gow3_stat_heap_used, gow3_stat_heap_budget;
 #include "video_core/texture_cache/tile_manager.h"
 
 namespace VideoCore {
@@ -1799,6 +1802,9 @@ void TextureCache::GarbageCollectImages() {
     }();
     if (instance.CanReportMemoryUsage()) {
         total_used_memory = instance.GetDeviceMemoryUsage();
+        const u64 budget_now = instance.GetDeviceMemoryBudgetNow();
+        __atomic_store_n(&gow3_stat_heap_used, total_used_memory, __ATOMIC_RELAXED);
+        __atomic_store_n(&gow3_stat_heap_budget, budget_now, __ATOMIC_RELAXED);
         // gow3: on integrated GPUs (Steam Deck) the usage covers system-memory heaps holding
         // much more than images (buffers backing guest memory), and the startup budget left
         // ~1 GB after its 8 GB system reserve: usage stayed above the critical mark, so the
@@ -1806,7 +1812,7 @@ void TextureCache::GarbageCollectImages() {
         // GPU-written ones back. Compare with the driver's current budget instead.
         // GOW3_GC_BUDGET_MB=N: caps the GC budget so eviction triggers before Android OOM.
         if (instance.IsIntegrated() || forced_budget || low_memory) {
-            u64 driver_budget = instance.GetDeviceMemoryBudgetNow();
+            u64 driver_budget = budget_now;
             constexpr u64 low_memory_headroom = 384_MB;
             if (low_memory && !forced_budget && driver_budget > low_memory_headroom + 512_MB) {
                 driver_budget -= low_memory_headroom;

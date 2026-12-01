@@ -867,6 +867,7 @@ static void *heartbeat_thread(void *arg) {
         unsigned threads=0; f=fopen("/proc/self/status","r");
         if (f) { char l[128]; while (fgets(l,sizeof(l),f)) if (sscanf(l,"Threads: %u",&threads)==1) break; fclose(f); }
         fprintf(stderr,"Heartbeat #%u: rss=%lu MiB, MemAvailable=%lu MiB, SwapFree=%lu MiB, threads=%u | gpu flips submitted=%llu presented=%llu draws=%llu dispatches=%llu\n",n,rss_pages*(unsigned long)sysconf(_SC_PAGESIZE)/1048576UL,avail_kb/1024,swap_kb/1024,threads,gow3gpu_stat(0),gow3gpu_stat(1),gow3gpu_stat(2),gow3gpu_stat(3));
+        fprintf(stderr,"Heartbeat gpu mem: buffers=%llu MiB, images=%llu MiB, heap=%llu of %llu MiB\n",gow3gpu_stat(4)/1048576ULL,gow3gpu_stat(5)/1048576ULL,gow3gpu_stat(6)/1048576ULL,gow3gpu_stat(7)/1048576ULL);
         { unsigned long long fo,fr,fb,fm; runtime_file_stats(&fo,&fr,&fb,&fm); fprintf(stderr,"Heartbeat files: opens=%llu reads=%llu read=%llu MiB not_found=%llu\n",fo,fr,fb/1048576ULL,fm); runtime_file_progress(); runtime_file_snapshot(); }
         {
             const char *tn[8]; uint64_t td[8]={0}; size_t k=guest_cpu_stub_top(tn,td,8);

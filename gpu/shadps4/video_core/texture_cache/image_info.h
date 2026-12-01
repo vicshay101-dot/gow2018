@@ -26,6 +26,22 @@ struct ImageResource;
 
 namespace VideoCore {
 
+// gow3: guest descriptors (T# entries, CB/DB extent hints, PM4 payloads) can hold garbage that
+// describes an image no phone can allocate: 16k x 16k surfaces, thousands of array layers,
+// 8192-slice volumes. Creating one used to end the run with ErrorOutOfDeviceMemory on the GPU
+// thread. Legit GOW3 textures are far below these bounds, so oversized descriptors are clamped
+// (and logged), and the draw continues with a smaller, wrong-looking image. Image views clamp
+// their layer/level range the same way so the pair stays valid.
+inline constexpr u32 MaxGuestImageWidth = 16384;
+inline constexpr u32 MaxGuestImageHeight = 16384;
+inline constexpr u32 MaxGuestImageDepth = 2048;
+inline constexpr u32 MaxGuestImageLayers = 1024;
+inline constexpr u32 MaxGuestImageLevels = 16;
+inline constexpr u64 MaxGuestImageBytes = u64{256} << 20;
+
+void ClampGuestImageSize(Extent3D& size, u32& layers, u32& pitch, u32 num_bits, bool is_volume);
+void ClampGuestImageViewRange(SubresourceRange& range);
+
 struct ImageProperties {
     u32 is_volume : 1;
     u32 is_tiled : 1;

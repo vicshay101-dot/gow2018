@@ -24,7 +24,9 @@ uintptr_t gow3gpu_resolve(const char *scoped_nid);
 int gow3gpu_handle_fault(void *ucontext, void *address);
 /* GOW3_WRITE_LOG=1: prints the logged GPU-side writes to guest memory near the fault. */
 void gow3gpu_dump_guest_writes(void *ucontext);
-/* Progress counters: 0 flips submitted, 1 flips presented, 2 draws, 3 dispatches. */
+/* Progress counters: 0 flips submitted, 1 flips presented, 2 draws, 3 dispatches,
+ * 4 bytes of resident sparse buffer memory, 5 bytes of cached images, 6 device heap usage,
+ * 7 device heap budget. */
 unsigned long long gow3gpu_stat(int which);
 /* Keyboard text entry through the game window (IME dialog). begin returns 0 when
  * no window exists; poll returns 0 typing, 1 confirmed, 2 cancelled (UTF-8 text). */

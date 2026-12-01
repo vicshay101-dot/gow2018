@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
 #include <atomic>
 #include "common/assert.h"
 #include "common/logging/log.h"
@@ -17,6 +18,83 @@ namespace VideoCore {
 using namespace Vulkan;
 using Libraries::VideoOut::TilingMode;
 using VideoOutFormat = Libraries::VideoOut::PixelFormat;
+
+namespace {
+u64 GuestImageBytes(const Extent3D& size, u32 layers, u32 num_bits) {
+    const u64 texels = u64{size.width} * size.height * size.depth * layers;
+    const u64 bytes = texels * std::max(num_bits, 1u) / 8;
+    return bytes + bytes / 4; // rough mip-chain overhead
+}
+} // namespace
+
+void ClampGuestImageSize(Extent3D& size, u32& layers, u32& pitch, u32 num_bits, bool is_volume) {
+    const Extent3D original = size;
+    const u32 original_layers = layers;
+    const u32 original_pitch = pitch;
+
+    size.width = std::clamp(size.width, 1u, MaxGuestImageWidth);
+    size.height = std::clamp(size.height, 1u, MaxGuestImageHeight);
+    if (is_volume) {
+        size.depth = std::clamp(size.depth, 1u, MaxGuestImageDepth);
+    }
+    layers = std::clamp(layers, 1u, MaxGuestImageLayers);
+    pitch = std::clamp(pitch, 1u, MaxGuestImageWidth);
+
+    u32 shrinks = 0;
+    while (GuestImageBytes(size, layers, num_bits) > MaxGuestImageBytes && shrinks < 20) {
+        if (size.width > 1 && size.width >= size.height && size.width >= size.depth) {
+            size.width = std::max(size.width / 2, 1u);
+        } else if (size.height > 1 && size.height >= size.depth) {
+            size.height = std::max(size.height / 2, 1u);
+        } else if (size.depth > 1) {
+            size.depth = std::max(size.depth / 2, 1u);
+        } else if (layers > 1) {
+            layers = std::max(layers / 2, 1u);
+        } else {
+            break;
+        }
+        ++shrinks;
+    }
+    // A smaller width needs a smaller row pitch, otherwise the mip layout still describes the
+    // full surface.
+    if (size.width < original.width && pitch > size.width) {
+        pitch = std::max(size.width, 1u);
+    }
+
+    if (size == original && layers == original_layers && pitch == original_pitch) {
+        return;
+    }
+    static std::atomic<u32> reports{0};
+    if (reports.fetch_add(1, std::memory_order_relaxed) < 16) {
+        LOG_WARNING(Render_Vulkan,
+                    "clamping oversized image {}x{}x{} x{} layers, pitch {} to {}x{}x{} x{} "
+                    "layers, pitch {}",
+                    original.width, original.height, original.depth, original_layers,
+                    original_pitch, size.width, size.height, size.depth, layers, pitch);
+    }
+}
+
+void ClampGuestImageViewRange(SubresourceRange& range) {
+    const u32 base = std::min(range.base.layer, MaxGuestImageLayers - 1);
+    const u32 layers = std::clamp(range.extent.layers, 1u, MaxGuestImageLayers - base);
+    const u32 levels = std::clamp(range.extent.levels, 1u, MaxGuestImageLevels);
+
+    if (base == range.base.layer && layers == range.extent.layers &&
+        levels == range.extent.levels) {
+        return;
+    }
+    static std::atomic<u32> reports{0};
+    if (reports.fetch_add(1, std::memory_order_relaxed) < 16) {
+        LOG_WARNING(Render_Vulkan,
+                    "clamping oversized image view base layer {} x{} layers, {} levels to {} x{} "
+                    "layers, {} levels",
+                    range.base.layer, range.extent.layers, range.extent.levels, base, layers,
+                    levels);
+    }
+    range.base.layer = base;
+    range.extent.layers = layers;
+    range.extent.levels = levels;
+}
 
 static vk::Format ConvertPixelFormat(const VideoOutFormat format) {
     switch (format) {
@@ -72,6 +150,7 @@ ImageInfo::ImageInfo(const AmdGpu::ColorBuffer& buffer, AmdGpu::CbDbExtent hint)
     meta_info.fmask_addr = buffer.info.compression ? buffer.FmaskAddress() : 0;
 
     guest_address = buffer.Address();
+    ClampGuestImageSize(size, resources.layers, pitch, num_bits, false);
     if (props.is_tiled) {
         guest_size = buffer.GetColorSliceSize() * resources.layers;
         mips_layout[0] = MipInfo(guest_size, pitch, buffer.Height(), 0);
@@ -101,6 +180,7 @@ ImageInfo::ImageInfo(const AmdGpu::DepthBuffer& buffer, u32 num_slices, VAddr ht
     pitch = buffer.Pitch();
     resources.layers = num_slices;
     meta_info.htile_addr = buffer.z_info.tile_surface_enable ? htile_address : 0;
+    ClampGuestImageSize(size, resources.layers, pitch, num_bits, false);
 
     stencil_addr = write_buffer ? buffer.StencilWriteAddress() : buffer.StencilAddress();
     stencil_size = pitch * size.height * sizeof(u8);
@@ -141,6 +221,7 @@ ImageInfo::ImageInfo(const AmdGpu::Image& image, const Shader::ImageResource& de
     bank_swizzle = image.GetBankSwizzle();
 
     guest_address = image.Address();
+    ClampGuestImageSize(size, resources.layers, pitch, num_bits, props.is_volume);
 
     alt_tile = Libraries::Kernel::sceKernelIsNeoMode() && image.alt_tile_mode;
     UpdateSize();

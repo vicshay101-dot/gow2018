@@ -166,12 +166,19 @@ extern "C" void gow3gpu_dump_guest_writes(void* ucontext) {
 /* Progress counters for the loader's heartbeat: flips submitted/presented, draws, dispatches. */
 extern "C" {
 unsigned long long gow3_stat_flips_submitted, gow3_stat_flips_presented, gow3_stat_draws, gow3_stat_dispatches;
+/* gow3: GPU memory by kind for the loader's heartbeat, so a run that dies on allocation shows
+ * whether buffers or images took the memory. */
+unsigned long long gow3_stat_buffer_resident, gow3_stat_image_bytes, gow3_stat_heap_used, gow3_stat_heap_budget;
 unsigned long long gow3gpu_stat(int which) {
     switch (which) {
     case 0: return __atomic_load_n(&gow3_stat_flips_submitted, __ATOMIC_RELAXED);
     case 1: return __atomic_load_n(&gow3_stat_flips_presented, __ATOMIC_RELAXED);
     case 2: return __atomic_load_n(&gow3_stat_draws, __ATOMIC_RELAXED);
     case 3: return __atomic_load_n(&gow3_stat_dispatches, __ATOMIC_RELAXED);
+    case 4: return __atomic_load_n(&gow3_stat_buffer_resident, __ATOMIC_RELAXED);
+    case 5: return __atomic_load_n(&gow3_stat_image_bytes, __ATOMIC_RELAXED);
+    case 6: return __atomic_load_n(&gow3_stat_heap_used, __ATOMIC_RELAXED);
+    case 7: return __atomic_load_n(&gow3_stat_heap_budget, __ATOMIC_RELAXED);
     }
     return 0;
 }
