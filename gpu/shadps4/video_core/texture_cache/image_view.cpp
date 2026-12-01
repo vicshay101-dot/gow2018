@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2024 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
 #include <atomic>
 #include "common/logging/log.h"
 #include "shader_recompiler/resource.h"
@@ -109,13 +110,6 @@ ImageView::ImageView(const Vulkan::Instance& instance, const ImageViewInfo& info
     if (!info.is_storage) {
         usage_ci.usage &= ~vk::ImageUsageFlagBits::eStorage;
     }
-    vk::ImageViewMinLodCreateInfoEXT min_lod_ci{};
-    if (info.min_lod != 0 && instance.IsImageViewMinLodSupported()) {
-        const float last_level =
-            static_cast<float>(info.range.base.level + info.range.extent.levels - 1);
-        min_lod_ci.minLod = std::min(static_cast<float>(info.min_lod) / 256.f, last_level);
-        usage_ci.pNext = &min_lod_ci;
-    }
     // When sampling D32/D16 texture from shader, the T# specifies R32/R16 format so adjust it.
     vk::Format format = info.format;
     vk::ImageAspectFlags aspect = image.aspect_mask;
@@ -166,31 +160,68 @@ ImageView::ImageView(const Vulkan::Instance& instance, const ImageViewInfo& info
     vk::ImageViewType view_type = ConvertImageViewType(info.type);
     u32 base_layer = info.range.base.layer;
     u32 layer_count = info.range.extent.layers;
+    const u32 levels = std::max(image.info.resources.levels, 1u);
+    const u32 base_level = std::min(info.range.base.level, levels - 1);
+    u32 level_count = std::clamp(info.range.extent.levels, 1u, levels - base_level);
+
     if (image.info.props.is_volume) {
         if (view_type == vk::ImageViewType::e3D) {
-            // A 3D view always starts at the first slice.
+            // A 3D view always starts at slice 0 and must have layerCount == 1 in Vulkan.
             base_layer = 0;
-        } else {
-            // Vulkan allows a 2D / 2D-array view of a 3D image for a single slice only, and the
-            // slice has to be inside the volume.
-            const u32 depth = std::max(image.info.size.depth, 1u);
-            base_layer = std::min(base_layer, depth - 1);
             layer_count = 1;
+        } else {
+            // Vulkan allows 2D / 2D-array views of a 3D image (via e2DArrayCompatible) only
+            // for a single mip level and slices within that mip's depth.
+            if (view_type == vk::ImageViewType::e1D) {
+                view_type = vk::ImageViewType::e2D;
+            } else if (view_type != vk::ImageViewType::e2D &&
+                       view_type != vk::ImageViewType::e2DArray) {
+                view_type = vk::ImageViewType::e2DArray;
+            }
+            if (view_type == vk::ImageViewType::e2D && !instance.Is2dViewOf3dSupported()) {
+                view_type = vk::ImageViewType::e2DArray;
+            }
+            level_count = 1;
+            const u32 mip_depth = std::max(image.info.size.depth >> base_level, 1u);
+            base_layer = std::min(base_layer, mip_depth - 1);
+            layer_count = (view_type == vk::ImageViewType::e2D)
+                              ? 1u
+                              : std::clamp(layer_count, 1u, mip_depth - base_layer);
         }
     } else {
+        const bool image_is_1d = image.info.type == AmdGpu::ImageType::Color1D ||
+                                 image.info.type == AmdGpu::ImageType::Color1DArray;
         const u32 layers = std::max(image.info.resources.layers, 1u);
         base_layer = std::min(base_layer, layers - 1);
-        if (view_type == vk::ImageViewType::e3D) {
-            // A volume view needs a volume image: read the slice the descriptor starts at.
-            view_type = vk::ImageViewType::e2DArray;
+        if (image_is_1d) {
+            if (view_type != vk::ImageViewType::e1D && view_type != vk::ImageViewType::e1DArray) {
+                view_type =
+                    (layer_count > 1) ? vk::ImageViewType::e1DArray : vk::ImageViewType::e1D;
+            }
+        } else {
+            if (view_type == vk::ImageViewType::e3D) {
+                // A volume view needs a volume image: read the slice the descriptor starts at.
+                view_type = vk::ImageViewType::e2DArray;
+                layer_count = 1;
+            } else if (view_type == vk::ImageViewType::e1D) {
+                view_type = vk::ImageViewType::e2D;
+            } else if (view_type == vk::ImageViewType::e1DArray) {
+                view_type = vk::ImageViewType::e2DArray;
+            }
+        }
+        if (view_type == vk::ImageViewType::e2D || view_type == vk::ImageViewType::e1D) {
             layer_count = 1;
         } else {
             layer_count = std::clamp(layer_count, 1u, layers - base_layer);
         }
     }
-    const u32 levels = std::max(image.info.resources.levels, 1u);
-    const u32 base_level = std::min(info.range.base.level, levels - 1);
-    const u32 level_count = std::clamp(info.range.extent.levels, 1u, levels - base_level);
+
+    vk::ImageViewMinLodCreateInfoEXT min_lod_ci{};
+    if (info.min_lod != 0 && instance.IsImageViewMinLodSupported()) {
+        const float last_level = static_cast<float>(base_level + level_count - 1);
+        min_lod_ci.minLod = std::min(static_cast<float>(info.min_lod) / 256.f, last_level);
+        usage_ci.pNext = &min_lod_ci;
+    }
 
     const vk::ImageViewCreateInfo image_view_ci = {
         .pNext = &usage_ci,
@@ -207,6 +238,7 @@ ImageView::ImageView(const Vulkan::Instance& instance, const ImageViewInfo& info
         },
     };
     if (!IsViewTypeCompatible(info.type, image.info.type) ||
+        view_type != ConvertImageViewType(info.type) ||
         base_layer != info.range.base.layer || layer_count != info.range.extent.layers ||
         base_level != info.range.base.level || level_count != info.range.extent.levels) {
         static std::atomic<u32> reported{0};

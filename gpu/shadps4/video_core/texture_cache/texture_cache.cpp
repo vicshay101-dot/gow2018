@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
 #include <atomic>
 #include <cstring>
 #include <xxhash.h>
@@ -859,9 +860,12 @@ std::tuple<ImageId, int, int> TextureCache::ResolveOverlap(const ImageInfo& imag
             return {ExpandImage(image_info, cache_image_id), -1, -1};
         }
 
+        // Expand 2D -> 3D one-way; never downgrade a cached 3D volume back to 2D, because a
+        // 3D image already supports 2D/2DArray views via e2DArrayCompatible and downgrading
+        // recreates the pair on every alternating draw.
         if (image_info.guest_size == cache_image.info.guest_size &&
-            (image_info.type == AmdGpu::ImageType::Color3D ||
-             cache_image.info.type == AmdGpu::ImageType::Color3D)) {
+            image_info.type == AmdGpu::ImageType::Color3D &&
+            cache_image.info.type != AmdGpu::ImageType::Color3D) {
             return {ExpandImage(image_info, cache_image_id), -1, -1};
         }
 
@@ -1293,11 +1297,17 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_fmt) {
 
     if (image_id) {
         Image& image_resolved = slot_images[image_id];
+        const u32 resolved_layers = image_resolved.info.props.is_volume
+                                        ? image_resolved.info.size.depth
+                                        : image_resolved.info.resources.layers;
+        const bool fewer_resources =
+            image_resolved.info.resources.levels < info.resources.levels ||
+            (!info.props.is_volume && resolved_layers < info.resources.layers);
         if (exact_fmt && info.pixel_format != image_resolved.info.pixel_format) {
             // Cannot reuse this image as we need the exact requested format.
             image_id = {};
             created.reason = "exact format";
-        } else if (image_resolved.info.resources < info.resources) {
+        } else if (fewer_resources) {
             // The image was clearly picked up wrong.
             FreeImage(image_id);
             image_id = {};
@@ -1581,6 +1591,9 @@ void TextureCache::RefreshImage(Image& image) {
     const u32 num_mips = image.info.resources.levels;
     const bool is_gpu_modified = True(image.flags & ImageFlagBits::GpuModified);
     const bool is_gpu_dirty = True(image.flags & ImageFlagBits::GpuDirty);
+    if (is_gpu_dirty) {
+        std::fill(image.mip_hashes.begin(), image.mip_hashes.end(), u64{0});
+    }
 
     u64 upload_bytes = 0;
     boost::container::small_vector<vk::BufferImageCopy, 14> image_copies;
@@ -1598,7 +1611,9 @@ void TextureCache::RefreshImage(Image& image) {
         if (!is_gpu_dirty &&
             (is_gpu_modified || (image.info.guest_size >= (256ULL << 10) &&
                                  image.info.guest_size <= (2ULL << 20))) &&
-            m < image.mip_hashes.size()) {
+            m < image.mip_hashes.size() &&
+            Core::Memory::Instance()->ClampRangeSize(image.info.guest_address + mip_offset,
+                                                     mip_size) == mip_size) {
             const u8* addr = std::bit_cast<u8*>(image.info.guest_address);
             const u64 hash = XXH3_64bits(addr + mip_offset, mip_size);
             if (image.mip_hashes[m] == hash && (is_gpu_modified || hash != 0)) {
@@ -1994,9 +2009,11 @@ void TextureCache::GarbageCollectImages() {
 
     if ((low_memory || forced_budget != 0) && total_used_memory >= pressure_gc_memory) {
         // Reclaim recently unused clean images before forcing synchronous writebacks.
+        // Keep at least one full frame of submissions (~17-20 ticks) untouched so active
+        // textures from earlier passes in the same frame are not evicted mid-frame.
         configure(true);
         clean_only = true;
-        const u64 min_age = aggresive ? 4 : 12;
+        const u64 min_age = aggresive ? 16 : 32;
         num_deletions = aggresive ? 96 : 32;
         if (gc_tick >= min_age) {
             lru_cache.ForEachItemBelow(gc_tick - min_age, clean_up);
