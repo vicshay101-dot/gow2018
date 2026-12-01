@@ -41,6 +41,7 @@ inline constexpr u64 MaxGuestImageBytes = u64{256} << 20;
 
 void ClampGuestImageSize(Extent3D& size, u32& layers, u32& pitch, u32 num_bits, bool is_volume);
 void ClampGuestImageViewRange(SubresourceRange& range);
+void ClampImageSubresourceRange(SubresourceRange& range, const SubresourceExtent& resources);
 
 struct ImageProperties {
     u32 is_volume : 1;

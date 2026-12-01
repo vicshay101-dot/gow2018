@@ -94,6 +94,33 @@ void ClampGuestImageViewRange(SubresourceRange& range) {
     range.extent.levels = levels;
 }
 
+void ClampImageSubresourceRange(SubresourceRange& range, const SubresourceExtent& resources) {
+    const u32 max_levels = std::max(resources.levels, 1u);
+    const u32 max_layers = std::max(resources.layers, 1u);
+    const u32 base_level = std::min(range.base.level, max_levels - 1);
+    const u32 base_layer = std::min(range.base.layer, max_layers - 1);
+    const u32 levels = std::clamp(range.extent.levels, 1u, max_levels - base_level);
+    const u32 layers = std::clamp(range.extent.layers, 1u, max_layers - base_layer);
+
+    if (base_level == range.base.level && base_layer == range.base.layer &&
+        levels == range.extent.levels && layers == range.extent.layers) {
+        return;
+    }
+
+    static std::atomic<u32> reports{0};
+    if (reports.fetch_add(1, std::memory_order_relaxed) < 16) {
+        LOG_WARNING(Render_Vulkan,
+                    "clamping image subresource range mip {}+{}, layer {}+{} to image extent "
+                    "{} levels x{} layers",
+                    range.base.level, range.extent.levels, range.base.layer, range.extent.layers,
+                    resources.levels, resources.layers);
+    }
+    range.base.level = base_level;
+    range.base.layer = base_layer;
+    range.extent.levels = levels;
+    range.extent.layers = layers;
+}
+
 static vk::Format ConvertPixelFormat(const VideoOutFormat format) {
     switch (format) {
     case VideoOutFormat::A8B8G8R8Srgb:

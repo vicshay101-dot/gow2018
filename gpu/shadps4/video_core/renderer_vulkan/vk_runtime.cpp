@@ -719,19 +719,21 @@ void Runtime::ClearImage(VideoCore::Image* dst, const VideoCore::SubresourceRang
                          const vk::ClearValue& clear_value) {
     scheduler.EndRendering();
 
+    auto bounded_range = range;
+    VideoCore::ClampImageSubresourceRange(bounded_range, dst->info.resources);
     const bool needs_flush =
         Transit(dst, vk::ImageLayout::eTransferDstOptimal, vk::PipelineStageFlagBits2::eClear,
-                vk::AccessFlagBits2::eTransferWrite, range);
+                vk::AccessFlagBits2::eTransferWrite, bounded_range);
     if (needs_flush) {
         FlushBarriers();
     }
 
     const vk::ImageSubresourceRange vk_range = {
         .aspectMask = vk::ImageAspectFlagBits::eColor,
-        .baseMipLevel = range.base.level,
-        .levelCount = range.extent.levels,
-        .baseArrayLayer = range.base.layer,
-        .layerCount = range.extent.layers,
+        .baseMipLevel = bounded_range.base.level,
+        .levelCount = bounded_range.extent.levels,
+        .baseArrayLayer = bounded_range.base.layer,
+        .layerCount = bounded_range.extent.layers,
     };
     scheduler.Record([image = dst->GetImage(), color = clear_value.color,
                       vk_range](vk::CommandBuffer cmdbuf) {

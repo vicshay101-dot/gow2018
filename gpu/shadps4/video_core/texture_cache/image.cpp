@@ -283,21 +283,25 @@ Image::Image(const Vulkan::Instance& instance, Vulkan::Runtime& runtime_,
 Image::~Image() = default;
 
 ImageView& Image::FindView(const ImageViewInfo& view_info, bool ensure_guest_samples) {
+    auto bounded_view_info = view_info;
+    ClampImageSubresourceRange(bounded_view_info.range, info.resources);
     if (ensure_guest_samples && backing->num_samples > 1 != info.num_samples > 1) {
         runtime->SetBackingSamples(this, info.num_samples);
     }
     const auto& view_infos = backing->image_view_infos;
-    if (backing->last_view < view_infos.size() && view_infos[backing->last_view] == view_info) {
+    if (backing->last_view < view_infos.size() &&
+        view_infos[backing->last_view] == bounded_view_info) {
         return (*slot_image_views)[backing->image_view_ids[backing->last_view]];
     }
-    const auto it = std::ranges::find(view_infos, view_info);
+    const auto it = std::ranges::find(view_infos, bounded_view_info);
     if (it != view_infos.end()) {
         backing->last_view = static_cast<u32>(std::distance(view_infos.begin(), it));
         const auto view_id = backing->image_view_ids[backing->last_view];
         return (*slot_image_views)[view_id];
     }
-    const auto view_id = slot_image_views->insert(runtime->GetInstance(), view_info, *this);
-    backing->image_view_infos.emplace_back(view_info);
+    const auto view_id =
+        slot_image_views->insert(runtime->GetInstance(), bounded_view_info, *this);
+    backing->image_view_infos.emplace_back(bounded_view_info);
     backing->image_view_ids.emplace_back(view_id);
     return (*slot_image_views)[view_id];
 }
@@ -305,6 +309,9 @@ ImageView& Image::FindView(const ImageViewInfo& view_info, bool ensure_guest_sam
 void Image::GetBarriers(Barriers& barriers, vk::ImageLayout dst_layout, vk::AccessFlags2 dst_mask,
                         vk::PipelineStageFlags2 dst_stage,
                         std::optional<SubresourceRange> subres_range) {
+    if (subres_range) {
+        ClampImageSubresourceRange(*subres_range, info.resources);
+    }
     auto& last_state = backing->state;
     auto& subresource_states = backing->subresource_states;
 
