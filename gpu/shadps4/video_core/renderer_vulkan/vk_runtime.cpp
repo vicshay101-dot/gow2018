@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2025 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
 #include <boost/container/small_vector.hpp>
 #include "gow3_toggles.h"
 #include "video_core/buffer_cache/buffer.h"
@@ -339,8 +340,15 @@ void Runtime::CopyImage(VideoCore::Image* src, VideoCore::Image* dst) {
 
     const u32 base_width = src->info.size.width;
     const u32 base_height = src->info.size.height;
-    const u32 base_depth =
+    u32 base_depth =
         dst->info.type == AmdGpu::ImageType::Color3D ? dst->info.size.depth : src->info.size.depth;
+    // gow3: a 3D copy cannot take more slices than the source has. Expanding a cached volume
+    // into a descriptor that claims a bigger depth used to copy past the source image (an
+    // invalid copy that resets the device). Copy the part both sides hold instead.
+    if (src->info.type == AmdGpu::ImageType::Color3D &&
+        dst->info.type == AmdGpu::ImageType::Color3D) {
+        base_depth = std::min(src->info.size.depth, dst->info.size.depth);
+    }
 
     // Match sample count before copying
     SetBackingSamples(dst, dst->info.num_samples, false);
