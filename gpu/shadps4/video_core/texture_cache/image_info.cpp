@@ -40,17 +40,28 @@ void ClampGuestImageSize(Extent3D& size, u32& layers, u32& pitch, u32 num_bits, 
     const u32 original_layers = layers;
     const u32 original_pitch = pitch;
 
+    const bool corrupt_layers = original_layers > MaxGuestImageLayers;
+    const bool corrupt_pitch =
+        preserve_tiled_pitch &&
+        original_pitch > std::max(original.width * 2, original.width + 256u);
+
     size.width = std::clamp(size.width, 1u, MaxGuestImageWidth);
     size.height = std::clamp(size.height, 1u, MaxGuestImageHeight);
     if (is_volume) {
         size.depth = std::clamp(size.depth, 1u, MaxGuestImageDepth);
     }
-    layers = std::clamp(layers, 1u, MaxGuestImageLayers);
+    layers = (corrupt_layers && corrupt_pitch) ? 1u : std::clamp(layers, 1u, MaxGuestImageLayers);
     pitch = std::clamp(pitch, 1u, MaxGuestImageWidth);
     if (preserve_tiled_pitch && pitch > std::max(size.width * 2, size.width + 256u)) {
         // Reject corrupt pitches (e.g. width 640 with pitch 10494), while preserving legitimate
         // tiled row alignments (e.g. 640->768, 320->384, 80->128).
         pitch = size.width;
+    }
+
+    const u64 multi_layer_cap = corrupt_layers ? (16ULL << 20) : (64ULL << 20);
+    while (layers > 1 &&
+           GuestImageBytes(size, layers, pitch, num_bits, preserve_tiled_pitch) > multi_layer_cap) {
+        layers = std::max(layers / 2, 1u);
     }
 
     u32 shrinks = 0;

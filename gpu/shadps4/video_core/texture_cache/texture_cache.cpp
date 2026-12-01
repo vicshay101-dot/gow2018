@@ -2032,7 +2032,6 @@ void TextureCache::GarbageCollectImages() {
         if (clean_only && True(image.flags & ImageFlagBits::GpuModified)) {
             return false;
         }
-        --num_deletions;
         ResolveReadbacks(image.info.guest_address, image.info.guest_size, true,
                          ReadbackSource::CacheCleanup);
         const bool download = image.SafeToDownload();
@@ -2044,6 +2043,7 @@ void TextureCache::GarbageCollectImages() {
         if (download && !pressured) {
             return false;
         }
+        --num_deletions;
         if (download) {
             // gow3: synchronously, while the image still protects its pages. A deferred
             // write-back landed after FreeImage had unprotected them, over whatever the game
