@@ -207,9 +207,19 @@ public:
         std::scoped_lock lock{mutex};
         ApplyBackingWrites();
         Image& image = slot_images[image_id];
-        TrackImage(image_id);
+        const u64 current_frame = Gow3Stats::gpu_frames.load(std::memory_order_relaxed);
+        const bool defer_large_cpu_reupload =
+            image.info.guest_size >= (8ULL << 20) &&
+            True(image.flags & ImageFlagBits::CpuDirty) &&
+            False(image.flags & (ImageFlagBits::GpuDirty | ImageFlagBits::GpuModified)) &&
+            image.last_cpu_upload_frame == current_frame;
+        if (!defer_large_cpu_reupload) {
+            TrackImage(image_id);
+        }
         TouchImage(image);
-        RefreshImage(image);
+        if (!defer_large_cpu_reupload) {
+            RefreshImage(image);
+        }
         SynchronizeAlias(image_id);
         SyncPairedSibling(image_id);
     }

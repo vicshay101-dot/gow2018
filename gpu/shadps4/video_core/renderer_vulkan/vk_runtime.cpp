@@ -62,20 +62,28 @@ static std::pair<u32, u32> SanitizeCopyLayers(const VideoCore::ImageInfo& src_in
             src_layers = dst_layers = std::min(src_layers, dst_layers);
         }
     } else {
-        // For 2D <-> 3D copies, 2D layer count must equal 3D depth.
-        if (vk_src_type == vk::ImageType::e2D && vk_dst_type == vk::ImageType::e3D &&
-            src_layers != depth) {
-            LOG_WARNING(Render_Vulkan,
-                        "Coercing copy 2D source layers {} to 3D destination depth {}", src_layers,
-                        depth);
-            src_layers = depth;
+        // For 2D <-> 3D copies, 2D layer count must equal 3D depth. It also cannot exceed what the
+        // 2D image holds: coercing a 6-layer array to a 21-deep volume copied 15 layers past the
+        // end of the source (or wrote them past the destination), which put unrelated image data
+        // - the bright coloured streaks God of War shows while an area loads - into the volume
+        // and could reset the device. Copy the slices both images have.
+        if (vk_src_type == vk::ImageType::e2D && vk_dst_type == vk::ImageType::e3D) {
+            const u32 layers = std::min(src_layers, depth);
+            if (layers != src_layers) {
+                LOG_WARNING(Render_Vulkan,
+                            "Coercing copy 2D source layers {} to 3D destination depth {}", src_layers,
+                            layers);
+            }
+            src_layers = layers;
         }
-        if (vk_src_type == vk::ImageType::e3D && vk_dst_type == vk::ImageType::e2D &&
-            dst_layers != depth) {
-            LOG_WARNING(Render_Vulkan,
-                        "Coercing copy 2D destination layers {} to 3D source depth {}", dst_layers,
-                        depth);
-            dst_layers = depth;
+        if (vk_src_type == vk::ImageType::e3D && vk_dst_type == vk::ImageType::e2D) {
+            const u32 layers = std::min(dst_layers, depth);
+            if (layers != dst_layers) {
+                LOG_WARNING(Render_Vulkan,
+                            "Coercing copy 2D destination layers {} to 3D source depth {}",
+                            dst_layers, layers);
+            }
+            dst_layers = layers;
         }
     }
 

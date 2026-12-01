@@ -162,6 +162,9 @@ public:
     BackingImage* backing{};
     /// gow3: gc tick of the last LRU touch; skips the LRU list (a cache miss) when current.
     mutable u64 lru_touched_tick = ~0ULL;
+    /// gow3: frame index of the last CPU upload for large images, to coalesce intra-frame
+    /// streaming/invalidation storms to at most one upload per frame.
+    u64 last_cpu_upload_frame = ~0ULL;
     u64 tick_accessed_last{};
     ImageId depth_id{};
     u64 depth_uid{};

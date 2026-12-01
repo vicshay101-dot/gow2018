@@ -155,23 +155,69 @@ ImageView::ImageView(const Vulkan::Instance& instance, const ImageViewInfo& info
         }
     }
 
+    // gow3: a view must match the image it views and stay inside its subresources. God of War
+    // describes the same memory with several descriptors (a volume, a 2D array, a render
+    // target), so the cache can hand back an image created for a different one of them. A 3D
+    // view on a 2D image, or a view naming more layers/levels than the image holds, is invalid
+    // Vulkan: the texture unit reads past the image and the screen fills with coloured streaks.
+    // ResolveOverlap expands the cached image for a volume request; this is the last line of
+    // defence for the cases it cannot cover, and it makes the view well-defined instead of
+    // leaving the read to the driver.
+    vk::ImageViewType view_type = ConvertImageViewType(info.type);
+    u32 base_layer = info.range.base.layer;
+    u32 layer_count = info.range.extent.layers;
+    if (image.info.props.is_volume) {
+        if (view_type == vk::ImageViewType::e3D) {
+            // A 3D view always starts at the first slice.
+            base_layer = 0;
+        } else {
+            // Vulkan allows a 2D / 2D-array view of a 3D image for a single slice only, and the
+            // slice has to be inside the volume.
+            const u32 depth = std::max(image.info.size.depth, 1u);
+            base_layer = std::min(base_layer, depth - 1);
+            layer_count = 1;
+        }
+    } else {
+        const u32 layers = std::max(image.info.resources.layers, 1u);
+        base_layer = std::min(base_layer, layers - 1);
+        if (view_type == vk::ImageViewType::e3D) {
+            // A volume view needs a volume image: read the slice the descriptor starts at.
+            view_type = vk::ImageViewType::e2DArray;
+            layer_count = 1;
+        } else {
+            layer_count = std::clamp(layer_count, 1u, layers - base_layer);
+        }
+    }
+    const u32 levels = std::max(image.info.resources.levels, 1u);
+    const u32 base_level = std::min(info.range.base.level, levels - 1);
+    const u32 level_count = std::clamp(info.range.extent.levels, 1u, levels - base_level);
+
     const vk::ImageViewCreateInfo image_view_ci = {
         .pNext = &usage_ci,
         .image = image.GetImage(),
-        .viewType = ConvertImageViewType(info.type),
+        .viewType = view_type,
         .format = instance.GetSupportedFormat(format, image.format_features),
         .components = info.mapping,
         .subresourceRange{
             .aspectMask = aspect,
-            .baseMipLevel = info.range.base.level,
-            .levelCount = info.range.extent.levels,
-            .baseArrayLayer = info.range.base.layer,
-            .layerCount = info.range.extent.layers,
+            .baseMipLevel = base_level,
+            .levelCount = level_count,
+            .baseArrayLayer = base_layer,
+            .layerCount = layer_count,
         },
     };
-    if (!IsViewTypeCompatible(info.type, image.info.type)) {
-        LOG_ERROR(Render_Vulkan, "image view type {} is incompatible with image type {}",
-                  magic_enum::enum_name(info.type), magic_enum::enum_name(image.info.type));
+    if (!IsViewTypeCompatible(info.type, image.info.type) ||
+        base_layer != info.range.base.layer || layer_count != info.range.extent.layers ||
+        base_level != info.range.base.level || level_count != info.range.extent.levels) {
+        static std::atomic<u32> reported{0};
+        if (reported.fetch_add(1, std::memory_order_relaxed) < 16) {
+            LOG_WARNING(Render_Vulkan,
+                        "image view {} of {} image, range {}+{}x{}+{} clamped to {}+{}x{}+{}",
+                        magic_enum::enum_name(info.type), magic_enum::enum_name(image.info.type),
+                        info.range.base.level, info.range.extent.levels, info.range.base.layer,
+                        info.range.extent.layers, base_level, level_count, base_layer,
+                        layer_count);
+        }
     }
 
     auto [view_result, view] = instance.GetDevice().createImageViewUnique(image_view_ci);
@@ -185,9 +231,8 @@ ImageView::ImageView(const Vulkan::Instance& instance, const ImageViewInfo& info
     Vulkan::SetObjectName(
         instance.GetDevice(), *image_view, "ImageView {}x{}x{} {:#x}:{:#x} {}:{} {}:{} ({})",
         image.info.size.width, image.info.size.height, image.info.size.depth,
-        image.info.guest_address, image.info.guest_size, info.range.base.level,
-        info.range.base.level + info.range.extent.levels - 1, info.range.base.layer,
-        info.range.base.layer + info.range.extent.layers - 1, view_aspect);
+        image.info.guest_address, image.info.guest_size, base_level,
+        base_level + level_count - 1, base_layer, base_layer + layer_count - 1, view_aspect);
 }
 
 ImageView::~ImageView() = default;

@@ -835,6 +835,21 @@ std::tuple<ImageId, int, int> TextureCache::ResolveOverlap(const ImageInfo& imag
             return {merged_image_id, -1, -1};
         }
 
+        // gow3: a volume descriptor cannot be answered by a 2D image. God of War describes the
+        // same small memory as a 2D array and as a 3D volume while an area loads; reusing the 2D
+        // image produced a 3D view on it, which Vulkan does not allow (the texture unit read past
+        // the image, so the screen showed coloured streaks), and the next 2D binding undid the
+        // expansion, recreating the pair over and over. Rebuild the entry as the requested
+        // volume: the 2D-array and 3D layouts of the same extent are the same memory, so
+        // ExpandImage's copy keeps the slices both descriptions share.
+        if (image_info.type == AmdGpu::ImageType::Color3D &&
+            cache_image.info.type != AmdGpu::ImageType::Color3D &&
+            image_info.pixel_format == cache_image.info.pixel_format &&
+            image_info.size.width == cache_image.info.size.width &&
+            image_info.size.height == cache_image.info.size.height) {
+            return {ExpandImage(image_info, cache_image_id), -1, -1};
+        }
+
         if (const auto depth_image_id = ResolveDepthOverlap(image_info, binding, cache_image_id)) {
             return {depth_image_id, -1, -1};
         }
@@ -1567,7 +1582,7 @@ void TextureCache::RefreshImage(Image& image) {
     const bool is_gpu_modified = True(image.flags & ImageFlagBits::GpuModified);
     const bool is_gpu_dirty = True(image.flags & ImageFlagBits::GpuDirty);
 
-    Gow3Stats::image_upload_bytes.fetch_add(image.info.guest_size, std::memory_order_relaxed);
+    u64 upload_bytes = 0;
     boost::container::small_vector<vk::BufferImageCopy, 14> image_copies;
     for (u32 m = 0; m < num_mips; m++) {
         const u32 width = std::max(image.info.size.width >> m, 1u);
@@ -1576,15 +1591,22 @@ void TextureCache::RefreshImage(Image& image) {
             image.info.props.is_volume ? std::max(image.info.size.depth >> m, 1u) : 1u;
         const auto [mip_size, mip_pitch, mip_height, mip_offset] = image.info.mips_layout[m];
 
-        // Protect GPU modified resources from accidental CPU reuploads.
-        if (is_gpu_modified && !is_gpu_dirty) {
+        // Protect GPU modified resources (and CPU-updated images of a size worth hashing) from
+        // redundant reuploads when the mip bytes in guest memory did not change. Big streamed
+        // images are left to the per-frame coalescing in UpdateImage: hashing megabytes on every
+        // refresh costs more than the upload it would save.
+        if (!is_gpu_dirty &&
+            (is_gpu_modified || (image.info.guest_size >= (256ULL << 10) &&
+                                 image.info.guest_size <= (2ULL << 20))) &&
+            m < image.mip_hashes.size()) {
             const u8* addr = std::bit_cast<u8*>(image.info.guest_address);
             const u64 hash = XXH3_64bits(addr + mip_offset, mip_size);
-            if (image.mip_hashes[m] == hash) {
+            if (image.mip_hashes[m] == hash && (is_gpu_modified || hash != 0)) {
                 continue;
             }
             image.mip_hashes[m] = hash;
         }
+        upload_bytes += mip_size;
 
         const u32 extent_width = mip_pitch ? std::min(mip_pitch, width) : width;
         const u32 extent_height = mip_height ? std::min(mip_height, height) : height;
@@ -1606,6 +1628,11 @@ void TextureCache::RefreshImage(Image& image) {
     if (image_copies.empty()) {
         image.flags &= ~ImageFlagBits::Dirty;
         return;
+    }
+
+    Gow3Stats::image_upload_bytes.fetch_add(upload_bytes, std::memory_order_relaxed);
+    if (!is_gpu_dirty && !is_gpu_modified) {
+        image.last_cpu_upload_frame = Gow3Stats::gpu_frames.load(std::memory_order_relaxed);
     }
 
     scheduler.EndRendering();
@@ -1841,17 +1868,23 @@ void TextureCache::GarbageCollectImages() {
         const char* env = std::getenv("GOW3_GC_BUDGET_MB");
         return env ? std::strtoull(env, nullptr, 10) << 20 : 0;
     }();
+    u64 usage = total_used_memory;
     if (instance.CanReportMemoryUsage()) {
-        total_used_memory = instance.GetDeviceMemoryUsage();
+        // gow3: keep the cache's own byte count intact. It is what RegisterImage/UnregisterImage
+        // maintain, and overwriting it with the device usage also corrupted every later
+        // subtraction. Device usage (buffer arenas, staging, images) is what a driver budget
+        // bounds; GOW3_GC_BUDGET_MB names the image cache itself.
+        const u64 device_usage = instance.GetDeviceMemoryUsage();
         const u64 budget_now = instance.GetDeviceMemoryBudgetNow();
-        __atomic_store_n(&gow3_stat_heap_used, total_used_memory, __ATOMIC_RELAXED);
+        usage = device_usage;
+        __atomic_store_n(&gow3_stat_heap_used, device_usage, __ATOMIC_RELAXED);
         __atomic_store_n(&gow3_stat_heap_budget, budget_now, __ATOMIC_RELAXED);
         // gow3: on integrated GPUs (Steam Deck) the usage covers system-memory heaps holding
         // much more than images (buffers backing guest memory), and the startup budget left
         // ~1 GB after its 8 GB system reserve: usage stayed above the critical mark, so the
         // collector evicted images used two or three frames ago on every submission and wrote
         // GPU-written ones back. Compare with the driver's current budget instead.
-        // GOW3_GC_BUDGET_MB=N: caps the GC budget so eviction triggers before Android OOM.
+        // GOW3_GC_BUDGET_MB=N: caps the image cache so eviction triggers before Android OOM.
         if (instance.IsIntegrated() || forced_budget || low_memory) {
             u64 driver_budget = budget_now;
             constexpr u64 low_memory_headroom = 384_MB;
@@ -1865,7 +1898,7 @@ void TextureCache::GarbageCollectImages() {
             if (const u64 available = SystemAvailableBytes(); available != 0) {
                 const u64 headroom = GcHeadroomBytes();
                 const u64 physical_cap =
-                    std::max<u64>(total_used_memory + available - std::min(available, headroom),
+                    std::max<u64>(device_usage + available - std::min(available, headroom),
                                   512_MB);
                 if (driver_budget == 0 || physical_cap < driver_budget) {
                     driver_budget = physical_cap;
@@ -1879,13 +1912,24 @@ void TextureCache::GarbageCollectImages() {
                 pressure_gc_memory = budget / 100 * 85;
                 critical_gc_memory = budget / 100 * 95;
             }
+            // gow3: the Android cap (1.5 GiB here) is spent on the cache's own images, not on the
+            // device total. Comparing it with the device total put the collector permanently over
+            // its critical mark - the 2 GiB buffer arena alone is more than the cap - so it
+            // evicted ~15 images on every submission (305 in 5 s) and the draw that used them
+            // uploaded them again (20-50 MB per frame, and 200-800 MB while an area streamed).
+            if (forced_budget) {
+                usage = total_used_memory;
+            } else {
+                usage = device_usage;
+            }
         }
     } else if (forced_budget != 0) {
+        usage = total_used_memory;
         trigger_gc_memory = forced_budget / 10 * 7;
         pressure_gc_memory = forced_budget / 100 * 85;
         critical_gc_memory = forced_budget / 100 * 95;
     }
-    if (total_used_memory < trigger_gc_memory) {
+    if (usage < trigger_gc_memory) {
         return;
     }
     std::scoped_lock lock{mutex};
