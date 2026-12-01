@@ -26,9 +26,9 @@ constexpr u64 LARGE_IDLE_FRAMES = 3000;
 constexpr u64 PREWARM_BLOCKS = 8;
 constexpr u64 LARGE_MIN_GRANULARITY = 64_KB;
 constexpr u64 BLOCK_SIZE = 16_MB;
-constexpr u64 LOW_MEMORY_IDLE_FRAMES = 90;
+constexpr u64 LOW_MEMORY_IDLE_FRAMES = 16;
 constexpr u64 LOW_MEMORY_STAGING_LIMIT = 32_MB;
-constexpr u64 LOW_MEMORY_PRESSURE_IDLE_FRAMES = 16;
+constexpr u64 LOW_MEMORY_PRESSURE_IDLE_FRAMES = 2;
 
 u64 RoundAllocationSize(u64 size) {
     const u64 step = std::max(std::bit_floor(size) / 4, LARGE_MIN_GRANULARITY);
@@ -86,6 +86,24 @@ StagingBufferRef StagingBufferPool::RequestFromRing(Ring& ring, u64 size, u64 al
     }
 
     if (!best) {
+        if (low_memory && ring.blocks.size() * BLOCK_SIZE >= 128_MB) {
+            for (size_t i = ring.blocks.size(); i-- > 0;) {
+                if (ring.blocks.size() * BLOCK_SIZE < 128_MB) {
+                    break;
+                }
+                if (scheduler.IsFree(ring.blocks[i].buffer->LastTick())) {
+                    ring.blocks.erase(ring.blocks.begin() + i);
+                    if (i < ring.current) {
+                        --ring.current;
+                    } else if (i == ring.current) {
+                        ring.current = 0;
+                    }
+                }
+            }
+            if (ring.current >= ring.blocks.size()) {
+                ring.current = 0;
+            }
+        }
         best = &ring.blocks.emplace_back(Block{
             .buffer =
                 std::make_unique<VideoCore::StreamBuffer>(instance, scheduler, type, BLOCK_SIZE),
@@ -130,6 +148,27 @@ StagingBufferRef StagingBufferPool::RequestLarge(u64 size, MemoryType type, bool
     }
 
     if (!best) {
+        if (low_memory) {
+            u64 cache_bytes = 0;
+            for (const auto& entry : cache) {
+                if (entry.buffer) {
+                    cache_bytes += entry.buffer->SizeBytes();
+                }
+            }
+            if (cache_bytes >= 128_MB) {
+                std::erase_if(cache, [this, &cache_bytes](const LargeBuffer& entry) {
+                    if (!entry.buffer) {
+                        return true;
+                    }
+                    if (cache_bytes < LOW_MEMORY_STAGING_LIMIT || entry.held ||
+                        !scheduler.IsFree(entry.tick)) {
+                        return false;
+                    }
+                    cache_bytes -= entry.buffer->SizeBytes();
+                    return true;
+                });
+            }
+        }
         best = &cache.emplace_back(LargeBuffer{
             .buffer = std::make_unique<VideoCore::Buffer>(instance, 0, RoundAllocationSize(size),
                                                           type, "StagingBufferPool:Dedicated"),
@@ -185,9 +224,13 @@ void StagingBufferPool::TickFrame() {
 
 void StagingBufferPool::TrimRing(Ring& ring, u64 retained_blocks) {
     auto& blocks = ring.blocks;
-    const u64 idle_frames = low_memory ? LOW_MEMORY_IDLE_FRAMES : RING_IDLE_FRAMES;
+    u64 ring_bytes = blocks.size() * BLOCK_SIZE;
     for (size_t i = blocks.size(); i-- > 0;) {
         const Block& block = blocks[i];
+        const u64 idle_frames =
+            low_memory ? (ring_bytes > LOW_MEMORY_STAGING_LIMIT ? LOW_MEMORY_PRESSURE_IDLE_FRAMES
+                                                                : LOW_MEMORY_IDLE_FRAMES)
+                       : RING_IDLE_FRAMES;
         if (blocks.size() <= retained_blocks || frame - block.last_used_frame < idle_frames ||
             !scheduler.IsFree(block.buffer->LastTick())) {
             continue;
@@ -198,6 +241,7 @@ void StagingBufferPool::TrimRing(Ring& ring, u64 retained_blocks) {
         } else if (i == ring.current) {
             ring.current = 0;
         }
+        ring_bytes -= BLOCK_SIZE;
     }
     if (ring.current >= blocks.size()) {
         ring.current = 0;

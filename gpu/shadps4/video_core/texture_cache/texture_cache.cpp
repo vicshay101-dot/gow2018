@@ -1927,6 +1927,8 @@ void TextureCache::GarbageCollectImages() {
         return env ? std::strtoull(env, nullptr, 10) << 20 : 0;
     }();
     u64 usage = total_used_memory;
+    const u64 system_available =
+        (low_memory || forced_budget != 0 || instance.IsIntegrated()) ? SystemAvailableBytes() : 0;
     if (instance.CanReportMemoryUsage()) {
         // gow3: keep the cache's own byte count intact. It is what RegisterImage/UnregisterImage
         // maintain, and overwriting it with the device usage also corrupted every later
@@ -1953,18 +1955,24 @@ void TextureCache::GarbageCollectImages() {
             // system (6.7 GB reported while MemAvailable was under 1 GB, and allocations failed
             // with ErrorOutOfDeviceMemory well inside the budget). Cap it at what the process can
             // still take: what we already hold plus what the system can give back, minus headroom.
-            if (const u64 available = SystemAvailableBytes(); available != 0) {
+            if (system_available != 0) {
                 const u64 headroom = GcHeadroomBytes();
                 const u64 physical_cap =
-                    std::max<u64>(device_usage + available - std::min(available, headroom),
+                    std::max<u64>(device_usage + system_available -
+                                      std::min(system_available, headroom),
                                   512_MB);
                 if (driver_budget == 0 || physical_cap < driver_budget) {
                     driver_budget = physical_cap;
                 }
             }
-            const u64 budget = (forced_budget && driver_budget)
-                                   ? std::min(forced_budget, driver_budget)
-                                   : (forced_budget ? forced_budget : driver_budget);
+            u64 budget = (forced_budget && driver_budget)
+                             ? std::min(forced_budget, driver_budget)
+                             : (forced_budget ? forced_budget : driver_budget);
+            if ((low_memory || forced_budget != 0) && system_available != 0 &&
+                system_available < 1280_MB) {
+                const u64 lmk_cap = system_available < 1024_MB ? 768_MB : 1024_MB;
+                budget = budget ? std::min(budget, lmk_cap) : lmk_cap;
+            }
             if (budget != 0) {
                 trigger_gc_memory = budget / 10 * 7;
                 pressure_gc_memory = budget / 100 * 85;
@@ -1985,10 +1993,15 @@ void TextureCache::GarbageCollectImages() {
             }
         }
     } else if (forced_budget != 0) {
+        u64 budget = forced_budget;
+        if (system_available != 0 && system_available < 1280_MB) {
+            const u64 lmk_cap = system_available < 1024_MB ? 768_MB : 1024_MB;
+            budget = std::min(budget, lmk_cap);
+        }
         usage = total_used_memory;
-        trigger_gc_memory = forced_budget / 10 * 7;
-        pressure_gc_memory = forced_budget / 100 * 85;
-        critical_gc_memory = forced_budget / 100 * 95;
+        trigger_gc_memory = budget / 10 * 7;
+        pressure_gc_memory = budget / 100 * 85;
+        critical_gc_memory = budget / 100 * 95;
     }
     if (usage < trigger_gc_memory) {
         return;
@@ -2060,8 +2073,11 @@ void TextureCache::GarbageCollectImages() {
         // textures from earlier passes in the same frame are not evicted mid-frame.
         configure(true);
         clean_only = true;
-        const u64 min_age = GOW3_GC_IMAGE_BUDGET ? (aggresive ? 16 : 32) : (aggresive ? 4 : 12);
-        num_deletions = aggresive ? 96 : 32;
+        const bool os_critical = system_available != 0 && system_available < 1024_MB;
+        const u64 min_age = os_critical
+                                ? 4
+                                : (GOW3_GC_IMAGE_BUDGET ? (aggresive ? 16 : 32) : (aggresive ? 4 : 12));
+        num_deletions = os_critical ? 128 : (aggresive ? 96 : 32);
         if (gc_tick >= min_age) {
             lru_cache.ForEachItemBelow(gc_tick - min_age, clean_up);
         }
