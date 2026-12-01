@@ -464,6 +464,9 @@ private:
     /// Removes the image and any views/surface metas that reference it.
     void DeleteImage(ImageId image_id);
 
+    /// Drains deferred image/view erasures queued by DeleteImage; caller must hold `mutex`.
+    void DrainPendingFrees();
+
     /// Touch the image in the LRU cache.
     void TouchImage(const Image& image);
 
@@ -629,6 +632,9 @@ private:
     std::atomic<u64> registry_generation{0};
     std::mutex samplers_mutex;
     std::mutex download_images_mutex;
+    std::mutex pending_free_mutex;
+    std::vector<ImageId> pending_free_images;
+    std::atomic<bool> has_pending_frees{false};
     void RegisterMeta(VAddr address, MetaDataInfo info);
     void UnregisterMeta(VAddr address, u64 owner_uid);
     tsl::robin_map<VAddr, MetaDataInfo> surface_metas;

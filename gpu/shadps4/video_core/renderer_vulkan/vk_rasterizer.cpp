@@ -3675,8 +3675,10 @@ void Rasterizer::Resolve() {
     const auto& mrt1_hint = CbExtent(1);
     VideoCore::TextureCache::ImageDesc mrt0_desc{Regs().color_buffers[0], mrt0_hint};
     VideoCore::TextureCache::ImageDesc mrt1_desc{Regs().color_buffers[1], mrt1_hint};
-    auto& mrt0_image = texture_cache.GetImage(texture_cache.FindImage(mrt0_desc, true));
-    auto& mrt1_image = texture_cache.GetImage(texture_cache.FindImage(mrt1_desc, true));
+    const VideoCore::ImageId mrt0_id = texture_cache.FindImage(mrt0_desc, true);
+    const VideoCore::ImageId mrt1_id = texture_cache.FindImage(mrt1_desc, true);
+    auto& mrt0_image = texture_cache.GetImage(mrt0_id);
+    auto& mrt1_image = texture_cache.GetImage(mrt1_id);
 
     ScopeMarkerBegin(fmt::format("Resolve:MRT0={:#x}:MRT1={:#x}",
                                  Regs().color_buffers[0].Address(),
@@ -3696,8 +3698,10 @@ void Rasterizer::DepthStencilCopy(bool is_depth, bool is_stencil) {
         regs.depth_buffer, regs.depth_view, regs.depth_control,
         regs.depth_htile_data_base.GetAddress(), DbExtent(), true);
 
-    auto& read_image = texture_cache.GetImage(texture_cache.FindImage(read_desc));
-    auto& write_image = texture_cache.GetImage(texture_cache.FindImage(write_desc));
+    const VideoCore::ImageId read_id = texture_cache.FindImage(read_desc);
+    const VideoCore::ImageId write_id = texture_cache.FindImage(write_desc);
+    auto& read_image = texture_cache.GetImage(read_id);
+    auto& write_image = texture_cache.GetImage(write_id);
 
     VideoCore::SubresourceRange sub_range;
     sub_range.base.layer = Regs().depth_view.slice_start;

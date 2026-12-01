@@ -85,6 +85,8 @@ TextureCache::~TextureCache() {
         std::scoped_lock lock{readback_mutex};
         RetireReadbacks();
     }
+    std::scoped_lock lock{mutex};
+    DrainPendingFrees();
 }
 
 template <bool track>
@@ -1126,6 +1128,7 @@ ImageId TextureCache::ExpandImage(const ImageInfo& info, ImageId image_id) {
 ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_fmt) {
     const auto& info = desc.info;
     std::scoped_lock lock{mutex};
+    DrainPendingFrees();
 
     // A zeroed descriptor (unfilled slot or misread SRT entry) has no image at address 0.
     // Reuse the last resolved live image so the draw continues instead of stopping the game.
@@ -1284,7 +1287,7 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_fmt) {
             view_mip = -1;
             view_slice = -1;
 
-            const auto& merged_info = image_id ? slot_images[image_id].info : info;
+            const ImageInfo merged_info = image_id ? slot_images[image_id].info : info;
             auto [overlap_image_id, overlap_view_mip, overlap_view_slice] =
                 ResolveOverlap(merged_info, desc.type, cache_id, image_id, desc.needs_native);
             if (overlap_image_id) {
@@ -1948,6 +1951,7 @@ void TextureCache::GarbageCollectImages() {
         return;
     }
     std::scoped_lock lock{mutex};
+    DrainPendingFrees();
     bool pressured = false;
     bool aggresive = false;
     bool clean_only = false;
@@ -2159,16 +2163,41 @@ void TextureCache::DeleteImage(ImageId image_id) {
         }
     }
 
-    // Reclaim image and any image views it references.
+    // Reclaim image and any image views it references on the GPU thread under `mutex`.
     scheduler.DeferOperation([this, image_id] {
+        std::scoped_lock lk{pending_free_mutex};
+        pending_free_images.push_back(image_id);
+        has_pending_frees.store(true, std::memory_order_release);
+    });
+}
+
+void TextureCache::DrainPendingFrees() {
+    if (!has_pending_frees.load(std::memory_order_acquire)) {
+        return;
+    }
+    std::vector<ImageId> to_free;
+    {
+        std::scoped_lock lk{pending_free_mutex};
+        has_pending_frees.store(false, std::memory_order_relaxed);
+        if (pending_free_images.empty()) {
+            return;
+        }
+        to_free.swap(pending_free_images);
+    }
+    for (const ImageId image_id : to_free) {
+        if (!slot_images.is_allocated(image_id)) {
+            continue;
+        }
         Image& image = slot_images[image_id];
         for (auto& backing : image.backing_images) {
             for (const ImageViewId image_view_id : backing.image_view_ids) {
-                slot_image_views.erase(image_view_id);
+                if (slot_image_views.is_allocated(image_view_id)) {
+                    slot_image_views.erase(image_view_id);
+                }
             }
         }
         slot_images.erase(image_id);
-    });
+    }
 }
 
 } // namespace VideoCore

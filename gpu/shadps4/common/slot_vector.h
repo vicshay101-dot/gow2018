@@ -3,6 +3,9 @@
 
 #pragma once
 
+#include <algorithm>
+#include <array>
+#include <memory>
 #include <numeric>
 #include <utility>
 #include <vector>
@@ -28,7 +31,11 @@ struct SlotId {
 
 template <class T>
 class SlotVector {
-    constexpr static std::size_t InitialCapacity = 2048;
+    static constexpr std::size_t ChunkShift = 11;
+    static constexpr std::size_t ChunkSize = std::size_t{1} << ChunkShift;
+    static constexpr std::size_t ChunkMask = ChunkSize - 1;
+    static constexpr std::size_t MaxChunks = 256;
+    static constexpr std::size_t InitialCapacity = ChunkSize;
 
 public:
     template <typename ValueType, typename Pointer, typename Reference>
@@ -97,39 +104,38 @@ public:
         for (u64 bits : stored_bitset) {
             for (std::size_t bit = 0; bits; ++bit, bits >>= 1) {
                 if ((bits & 1) != 0) {
-                    values[index + bit].object.~T();
+                    EntryAt(index + bit).object.~T();
                 }
             }
             index += 64;
         }
-        delete[] values;
     }
 
     [[nodiscard]] T& operator[](SlotId id) noexcept {
         ValidateIndex(id);
-        return values[id.index].object;
+        return EntryAt(id.index).object;
     }
 
     [[nodiscard]] const T& operator[](SlotId id) const noexcept {
         ValidateIndex(id);
-        return values[id.index].object;
+        return EntryAt(id.index).object;
     }
 
     bool is_allocated(SlotId id) const {
-        return ReadStorageBit(id.index);
+        return id && id.index < values_capacity && ReadStorageBit(id.index);
     }
 
     template <typename... Args>
     SlotId insert(Args&&... args) noexcept {
         const u32 index = FreeValueIndex();
-        new (&values[index].object) T(std::forward<Args>(args)...);
+        new (&EntryAt(index).object) T(std::forward<Args>(args)...);
         SetStorageBit(index);
 
         return SlotId{index};
     }
 
     void erase(SlotId id) noexcept {
-        values[id.index].object.~T();
+        EntryAt(id.index).object.~T();
         free_list.push_back(id.index);
         ResetStorageBit(id.index);
     }
@@ -227,36 +233,40 @@ private:
         return free_index;
     }
 
+    Entry& EntryAt(std::size_t index) noexcept {
+        return chunks[index >> ChunkShift][index & ChunkMask];
+    }
+
+    const Entry& EntryAt(std::size_t index) const noexcept {
+        return chunks[index >> ChunkShift][index & ChunkMask];
+    }
+
     void Reserve(std::size_t new_capacity) noexcept {
-        Entry* const new_values = new Entry[new_capacity];
-        std::size_t index = 0;
-        for (u64 bits : stored_bitset) {
-            for (std::size_t bit = 0; bits; ++bit, bits >>= 1) {
-                const std::size_t i = index + bit;
-                if ((bits & 1) == 0) {
-                    continue;
-                }
-                T& old_value = values[i].object;
-                new (&new_values[i].object) T(std::move(old_value));
-                old_value.~T();
-            }
-            index += 64;
+        const std::size_t target_chunks =
+            std::max<std::size_t>(1, (new_capacity + ChunkMask) >> ChunkShift);
+        if (target_chunks <= num_chunks) {
+            return;
+        }
+        ASSERT_MSG(target_chunks <= MaxChunks, "SlotVector capacity exceeded MaxChunks");
+        const std::size_t aligned_capacity = target_chunks * ChunkSize;
+        for (std::size_t c = num_chunks; c < target_chunks; ++c) {
+            chunks[c] = std::make_unique<Entry[]>(ChunkSize);
         }
 
-        stored_bitset.resize((new_capacity + 63) / 64);
+        stored_bitset.resize((aligned_capacity + 63) / 64);
 
         const std::size_t old_free_size = free_list.size();
-        free_list.resize(old_free_size + (new_capacity - values_capacity));
+        free_list.resize(old_free_size + (aligned_capacity - values_capacity));
         const std::size_t new_free_size = free_list.size();
         std::iota(free_list.rbegin(), free_list.rbegin() + new_free_size - old_free_size,
                   static_cast<u32>(values_capacity));
 
-        delete[] values;
-        values = new_values;
-        values_capacity = new_capacity;
+        num_chunks = target_chunks;
+        values_capacity = aligned_capacity;
     }
 
-    Entry* values = nullptr;
+    std::array<std::unique_ptr<Entry[]>, MaxChunks> chunks{};
+    std::size_t num_chunks = 0;
     std::size_t values_capacity = 0;
 
     std::vector<u64> stored_bitset;
