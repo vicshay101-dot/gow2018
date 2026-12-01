@@ -148,6 +148,10 @@ private:
         return &pending_binds.emplace_back(arena);
     }
 
+    /// gow3: a sparse arena covers at most two VA pages, so absurd guest requests (garbage
+    /// counts near scene transitions) are clamped instead of aborting the GPU thread.
+    u64 LimitArenaSpan(VAddr device_addr, u64 size, const char* what) const;
+
     const Buffer* GetArena(u64 first_block, u64 last_block);
 
     void EnsureResident(const Buffer* arena, u64 first_block, u64 last_block);

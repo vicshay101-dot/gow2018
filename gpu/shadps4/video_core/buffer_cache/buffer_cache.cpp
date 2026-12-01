@@ -89,6 +89,10 @@ BufferCache::BufferCache(const Vulkan::Instance& instance_, Vulkan::Scheduler& s
         LOG_INFO(Render_Vulkan, "Buffer arenas of {} MiB (driver buffer limit {} MiB)",
                  arena_page_size >> 20, instance.GetMaxBufferSize() >> 20);
     }
+    // gow3: the arena geometry decides how large a buffer request may be, so keep it visible in
+    // the exported log next to the buffer-cache warnings.
+    LOG_WARNING(Render, "Buffer arenas: {} MiB pages, {} pages, driver limit {} MiB",
+                arena_page_size >> 20, num_arena_pages, instance.GetMaxBufferSize() >> 20);
     const vk::BufferCreateInfo probe_ci = {
         .flags =
             vk::BufferCreateFlagBits::eSparseBinding | vk::BufferCreateFlagBits::eSparseResidency,
@@ -195,6 +199,7 @@ void BufferCache::ExtendWriteFault(VAddr device_addr) {
 }
 
 void BufferCache::ReadMemory(VAddr device_addr, u64 size, bool is_write, bool assume_locks) {
+    size = LimitArenaSpan(device_addr, size, "ReadMemory");
     const auto flush_request = [this, device_addr, size, is_write] {
         const u32 first_block = device_addr >> block_shift;
         const u32 last_block = (device_addr + size - 1) >> block_shift;
@@ -657,6 +662,7 @@ void PrintBufferStats() {
 
 std::pair<const Buffer*, u64> BufferCache::ObtainBuffer(VAddr device_addr, u32 size,
                                                         bool is_written, bool is_texel_buffer) {
+    size = static_cast<u32>(LimitArenaSpan(device_addr, size, "ObtainBuffer"));
     texture_cache.ResolveReadbacks(device_addr, size, true, ReadbackSource::BufferObtain);
     const bool stats = BufferStatsEnabled();
     if (stats) {
@@ -794,6 +800,7 @@ std::pair<const Buffer*, u64> BufferCache::ObtainBuffer(VAddr device_addr, u32 s
 
 std::pair<const Buffer*, u64> BufferCache::ObtainBufferRanges(
     VAddr device_addr, u32 size, std::span<const CopyRange> requested, bool is_written) {
+    size = static_cast<u32>(LimitArenaSpan(device_addr, size, "ObtainBufferRanges"));
     const auto normalized = NormalizeCopyRanges(size, requested);
     if (!normalized || normalized->empty()) {
         return ObtainBuffer(device_addr, size, is_written);
@@ -823,6 +830,7 @@ std::pair<const Buffer*, u64> BufferCache::ObtainBufferRanges(
 }
 
 std::pair<const Buffer*, u64> BufferCache::ObtainBufferForImage(VAddr device_addr, u32 size) {
+    size = static_cast<u32>(LimitArenaSpan(device_addr, size, "ObtainBufferForImage"));
     texture_cache.ResolveReadbacks(device_addr, size, true, ReadbackSource::BufferForImage);
     if (IsRegionGpuModified(device_addr, size)) {
         return ObtainBuffer(device_addr, size, false);
@@ -876,11 +884,37 @@ void BufferCache::SynchronizeDmaBuffers() {
     }
 }
 
+// gow3: around scene changes the guest sometimes submits absurd ranges (a count register with
+// leftover garbage in it), e.g. an index buffer of ~4 GiB. A sparse arena spans at most two VA
+// pages - and the driver's buffer limit keeps pages small - so such a request can neither be
+// bound nor copied. Serve only the part that fits in the two pages following the first address
+// and report it; the draw reads garbage either way, but the GPU thread no longer dies.
+u64 BufferCache::LimitArenaSpan(VAddr device_addr, u64 size, const char* what) const {
+    const VAddr page_base = device_addr & ~(arena_page_size - 1);
+    const u64 room = page_base + 2 * arena_page_size - device_addr;
+    if (size <= room) {
+        return size;
+    }
+    static std::atomic<u32> reports{0};
+    if (reports.fetch_add(1, std::memory_order_relaxed) < 16) {
+        LOG_WARNING(Render,
+                    "{}: clamping {:#x} byte request at {:#x} to {:#x} (arena pages of {} MiB)",
+                    what, size, device_addr, room, arena_page_size >> 20);
+    }
+    return room;
+}
+
 const Buffer* BufferCache::GetArena(u64 first_block, u64 last_block) {
     const u64 first_page = first_block >> blocks_per_arena_page_shift;
-    const u64 last_page = last_block >> blocks_per_arena_page_shift;
-    ASSERT_MSG(last_page - first_page <= 1,
-               "Buffer request cannot span more than two VA arena pages");
+    u64 last_page = std::max(first_page, last_block >> blocks_per_arena_page_shift);
+    if (last_page - first_page > 1) {
+        // Requests are clamped by LimitArenaSpan; anything reaching here from another path is
+        // still served from the first two pages rather than aborting the process.
+        LOG_ERROR(Render, "Buffer request {:#x}-{:#x} spans {} arena pages, using two",
+                  first_block << block_shift, ((last_block + 1) << block_shift) - 1,
+                  last_page - first_page + 1);
+        last_page = first_page + 1;
+    }
 
     const auto* first_arena = address_space[first_page];
     const auto* last_arena = address_space[last_page];
