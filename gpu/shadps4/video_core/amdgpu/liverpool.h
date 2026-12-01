@@ -80,7 +80,9 @@ struct Liverpool {
         u64 position;
     };
     std::deque<PendingFence> pending_fences;
+    void RecordPendingFence(VAddr address, u64 data, u32 num_bytes, u32 source);
     void NotePendingFences(const auto& event);
+    void NotePendingReleaseMem(const struct PM4CmdReleaseMem& release_mem);
     bool PendingFenceValue(VAddr address, u32& value);
     void NotePendingWrite(const struct PM4CmdWriteData& write_data, u32 num_bytes);
     /// gow3: running checksum of graphics-register packets (see ApplyGraphicsRegisterPacket).

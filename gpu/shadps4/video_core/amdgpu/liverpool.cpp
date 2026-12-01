@@ -7,6 +7,7 @@
 #include <sys/resource.h>
 #endif
 #include <time.h>
+#include <utility>
 #include "gow3_copy.h"
 #include "gow3_toggles.h"
 #include <cstdio>
@@ -297,11 +298,8 @@ void SignalEop(const PM4CmdEventWriteEop& eop) {
         [] { Platform::IrqC::Instance()->Signal(Platform::InterruptId::GfxEop); });
 }
 
-// gow3: end-of-pipe/-shader events run in order with the draws (Rasterizer::RunInOrder: on
-// the draw recording thread when the draw pipeline is in use).
-void RunEventWriteEop(Vulkan::Rasterizer& rasterizer, const u8* data) {
-    const auto eop = *reinterpret_cast<const PM4CmdEventWriteEop*>(data);
-    rasterizer.ProcessDownloadImages();
+template <typename Fn>
+void DispatchAfterHostCopies(Vulkan::Rasterizer& rasterizer, Fn&& fn) {
     // Guest memory copies on the copy threads precede the fence the guest sees.
     // GOW3_ASYNC_FENCES=1 writes it once they are done instead of waiting for them; measured
     // slower (79 vs 83 FPS): the guest waits on these fences, and later fences stall it more
@@ -311,17 +309,59 @@ void RunEventWriteEop(Vulkan::Rasterizer& rasterizer, const u8* data) {
         return env && env[0] == '1';
     }();
     if (async_fences && !Gow3Toggle::Disabled(Gow3Toggle::AsyncFences)) {
-        Gow3Copy::AfterCopies([eop] { SignalEop(eop); });
-    } else if (Vulkan::DrawPipe::OnStageB() && !Gow3Toggle::Disabled(Gow3Toggle::RecorderFences)) {
+        Gow3Copy::AfterCopies(std::forward<Fn>(fn));
+    } else if (Vulkan::DrawPipe::OnStageB() &&
+               !Gow3Toggle::Disabled(Gow3Toggle::RecorderFences)) {
         // The draw recording thread does not wait: the Vulkan recording thread signals the
         // fence after the copies queued before it.
-        rasterizer.SignalAfterHostCopies([eop] { SignalEop(eop); });
+        rasterizer.SignalAfterHostCopies(std::forward<Fn>(fn));
     } else {
         // Labels are written in order: not before the ones deferred to the recording thread.
         rasterizer.WaitHostCopies();
         rasterizer.WaitDeferredSignals();
-        SignalEop(eop);
+        fn();
     }
+}
+
+// gow3: end-of-pipe/-shader events run in order with the draws (Rasterizer::RunInOrder: on
+// the draw recording thread when the draw pipeline is in use).
+void RunEventWriteEop(Vulkan::Rasterizer& rasterizer, const u8* data) {
+    const auto eop = *reinterpret_cast<const PM4CmdEventWriteEop*>(data);
+    rasterizer.ProcessDownloadImages();
+    DispatchAfterHostCopies(rasterizer, [eop] { SignalEop(eop); });
+}
+
+struct ReleaseMemTask {
+    PM4CmdReleaseMem release_mem;
+    u32 pipe_id;
+};
+
+void SignalReleaseMem(const PM4CmdReleaseMem& release_mem, u32 pipe_id) {
+    release_mem.SignalFence(
+        [pipe_id] {
+            Platform::IrqC::Instance()->Signal(static_cast<Platform::InterruptId>(pipe_id));
+        },
+        [](VAddr, u16, u16) { UNREACHABLE(); });
+}
+
+void RunReleaseMem(Vulkan::Rasterizer& rasterizer, const u8* data) {
+    const auto task = *reinterpret_cast<const ReleaseMemTask*>(data);
+    rasterizer.ProcessDownloadImages();
+    if (task.release_mem.data_sel.Value() == DataSelect::GdsMemStore) {
+        rasterizer.WaitHostCopies();
+        rasterizer.WaitDeferredSignals();
+        task.release_mem.SignalFence(
+            [pipe_id = task.pipe_id] {
+                Platform::IrqC::Instance()->Signal(
+                    static_cast<Platform::InterruptId>(pipe_id));
+            },
+            [&](VAddr dst, u16 gds_index, u16 num_dwords) {
+                rasterizer.CopyBuffer(dst, gds_index, num_dwords * sizeof(u32), false, true);
+            });
+        return;
+    }
+    DispatchAfterHostCopies(rasterizer,
+                            [task] { SignalReleaseMem(task.release_mem, task.pipe_id); });
 }
 
 // gow3: IT_SET_PREDICATION and the pixel-pipe ZPASS statistics drive the PredicationManager,
@@ -440,22 +480,47 @@ void RunEventWriteEos(Vulkan::Rasterizer& rasterizer, const u8* data) {
 }
 } // namespace
 
-void Liverpool::NotePendingFences(const auto& event) {
+void Liverpool::RecordPendingFence(VAddr address, u64 data, u32 num_bytes, u32 source) {
     const u64 position = rasterizer->DrawPipeHead();
     while (!pending_fences.empty() && rasterizer->DrawPipeReached(pending_fences.front().position)) {
         pending_fences.pop_front();
     }
+    Gow3WriteLog::NoteIntent(address, &data, num_bytes, static_cast<Gow3WriteLog::Source>(source));
+    pending_fences.push_back({address, data, num_bytes, position});
+    rasterizer->NotePendingGpuWrite(address, num_bytes);
+}
+
+void Liverpool::NotePendingFences(const auto& event) {
     constexpr bool is_eop = requires { event.SignalFence([](void*, u64, u32) {}, [] {}); };
+    const u32 source = is_eop ? Gow3WriteLog::FenceIntent : Gow3WriteLog::EosIntent;
     const auto note = [&](void* address, u64 data, u32 num_bytes) {
-        Gow3WriteLog::NoteIntent(reinterpret_cast<u64>(address), &data, num_bytes,
-                               is_eop ? Gow3WriteLog::FenceIntent : Gow3WriteLog::EosIntent);
-        pending_fences.push_back({reinterpret_cast<VAddr>(address), data, num_bytes, position});
-        rasterizer->NotePendingGpuWrite(reinterpret_cast<VAddr>(address), num_bytes);
+        RecordPendingFence(reinterpret_cast<VAddr>(address), data, num_bytes, source);
     };
     if constexpr (requires { event.SignalFence(note, [] {}); }) {
         event.SignalFence(note, [] {});
     } else {
         event.SignalFence(note);
+    }
+}
+
+void Liverpool::NotePendingReleaseMem(const PM4CmdReleaseMem& release_mem) {
+    const VAddr address = release_mem.Address<VAddr>();
+    switch (release_mem.data_sel.Value()) {
+    case DataSelect::Data32Low:
+        RecordPendingFence(address, release_mem.DataDWord(), sizeof(u32), Gow3WriteLog::FenceIntent);
+        break;
+    case DataSelect::Data64:
+        RecordPendingFence(address, release_mem.DataQWord(), sizeof(u64), Gow3WriteLog::FenceIntent);
+        break;
+    case DataSelect::GpuClock64:
+    case DataSelect::PerfCounter:
+        rasterizer->NotePendingGpuWrite(address, sizeof(u64));
+        break;
+    case DataSelect::GdsMemStore:
+        rasterizer->NotePendingGpuWrite(address, u64{release_mem.num_dw} * sizeof(u32));
+        break;
+    default:
+        break;
     }
 }
 
@@ -1715,8 +1780,9 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
         case PM4ItOpcode::MemSemaphore: {
             const auto* mem_semaphore = reinterpret_cast<const PM4CmdMemSemaphore*>(header);
             if (mem_semaphore->IsSignaling()) {
-                if (rasterizer && !rasterizer->DrawPipeIdle()) {
+                if (rasterizer) {
                     rasterizer->DrainDrawPipe(Vulkan::DrawPipe::ReasonCompute);
+                    rasterizer->WaitDeferredSignals();
                 }
                 mem_semaphore->Signal();
             } else {
@@ -1753,24 +1819,18 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
             break;
         }
         case PM4ItOpcode::ReleaseMem: {
-            // gow3: copies deferred to the recording thread precede writes the guest sees, and
-            // so do graphics fences deferred to it (the pipe was drained before this packet).
-            if (rasterizer) {
-                rasterizer->DrainDrawPipe(Vulkan::DrawPipe::ReasonCompute);
-                rasterizer->WaitHostCopies();
-                rasterizer->WaitDeferredSignals();
-            }
             const auto* release_mem = reinterpret_cast<const PM4CmdReleaseMem*>(header);
             if (rasterizer) {
-                rasterizer->ProcessDownloadImages();
+                // Run in stream order on the draw recording thread (like EventWriteEop) instead
+                // of stalling stage A across compute queues while stage B is busy.
+                const ReleaseMemTask task{*release_mem, queue.pipe_id};
+                if (rasterizer->RunInOrder(&RunReleaseMem, &task, sizeof(task),
+                                           Gow3Toggle::PipelinedMemoryWrites)) {
+                    NotePendingReleaseMem(*release_mem);
+                }
+            } else {
+                SignalReleaseMem(*release_mem, queue.pipe_id);
             }
-            release_mem->SignalFence(
-                [pipe_id = queue.pipe_id] {
-                    Platform::IrqC::Instance()->Signal(static_cast<Platform::InterruptId>(pipe_id));
-                },
-                [this](VAddr dst, u16 gds_index, u16 num_dwords) {
-                    rasterizer->CopyBuffer(dst, gds_index, num_dwords * sizeof(u32), false, true);
-                });
             break;
         }
         case PM4ItOpcode::EventWrite: {
@@ -1783,8 +1843,9 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
             break;
         }
         case PM4ItOpcode::CondExec: {
-            if (rasterizer && !rasterizer->DrawPipeIdle()) {
+            if (rasterizer) {
                 rasterizer->DrainDrawPipe(Vulkan::DrawPipe::ReasonCompute);
+                rasterizer->WaitDeferredSignals();
             }
             const auto* cond_exec = reinterpret_cast<const PM4CmdCondExec*>(header);
             if (ShouldSkipCondExec(*cond_exec)) {

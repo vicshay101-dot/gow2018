@@ -37,7 +37,7 @@ inline constexpr u32 MaxGuestImageHeight = 16384;
 inline constexpr u32 MaxGuestImageDepth = 2048;
 inline constexpr u32 MaxGuestImageLayers = 1024;
 inline constexpr u32 MaxGuestImageLevels = 16;
-inline constexpr u64 MaxGuestImageBytes = u64{256} << 20;
+inline constexpr u64 MaxGuestImageBytes = u64{96} << 20;
 
 void ClampGuestImageSize(Extent3D& size, u32& layers, u32& pitch, u32 num_bits, bool is_volume);
 void ClampGuestImageViewRange(SubresourceRange& range);

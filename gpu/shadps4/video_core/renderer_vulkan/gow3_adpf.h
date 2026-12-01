@@ -65,10 +65,10 @@ public:
 
     void OnFrame(int32_t command_tid, int32_t draw_tid, int32_t recorder_tid) {
         static const bool wanted = [] {
-            if (const char* env = std::getenv("GOW3_ADPF")) {
-                return env[0] == '1' && env[1] == '\0';
-            }
-            return std::getenv("GOW3_ANDROID_PORT") != nullptr;
+            // Opt-in only: standalone Bionic execution without the Android app Binder thread pool
+            // can segfault in libbinder.so inside APerformanceHint_reportActualWorkDuration.
+            const char* env = std::getenv("GOW3_ADPF");
+            return env && env[0] == '1' && env[1] == '\0';
         }();
         if (!wanted) return;
         std::scoped_lock lock{mutex};

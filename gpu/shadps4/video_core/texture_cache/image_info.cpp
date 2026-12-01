@@ -20,8 +20,8 @@ using Libraries::VideoOut::TilingMode;
 using VideoOutFormat = Libraries::VideoOut::PixelFormat;
 
 namespace {
-u64 GuestImageBytes(const Extent3D& size, u32 layers, u32 num_bits) {
-    const u64 texels = u64{size.width} * size.height * size.depth * layers;
+u64 GuestImageBytes(const Extent3D& size, u32 layers, u32 pitch, u32 num_bits) {
+    const u64 texels = u64{std::max(size.width, pitch)} * size.height * size.depth * layers;
     const u64 bytes = texels * std::max(num_bits, 1u) / 8;
     return bytes + bytes / 4; // rough mip-chain overhead
 }
@@ -39,11 +39,21 @@ void ClampGuestImageSize(Extent3D& size, u32& layers, u32& pitch, u32 num_bits, 
     }
     layers = std::clamp(layers, 1u, MaxGuestImageLayers);
     pitch = std::clamp(pitch, 1u, MaxGuestImageWidth);
+    // Reject corrupt pitches (e.g. width 640 with pitch 10494), while preserving legitimate
+    // tiled row alignments (e.g. 640->768, 320->384, 80->128).
+    if (pitch > std::max(size.width * 2, size.width + 256u)) {
+        pitch = size.width;
+    }
 
     u32 shrinks = 0;
-    while (GuestImageBytes(size, layers, num_bits) > MaxGuestImageBytes && shrinks < 20) {
-        if (size.width > 1 && size.width >= size.height && size.width >= size.depth) {
+    while (GuestImageBytes(size, layers, pitch, num_bits) > MaxGuestImageBytes && shrinks < 20) {
+        if (layers > 32) {
+            layers = std::max(layers / 2, 1u);
+        } else if (size.depth > 128) {
+            size.depth = std::max(size.depth / 2, 1u);
+        } else if (size.width > 1 && size.width >= size.height && size.width >= size.depth) {
             size.width = std::max(size.width / 2, 1u);
+            pitch = std::min(pitch, size.width);
         } else if (size.height > 1 && size.height >= size.depth) {
             size.height = std::max(size.height / 2, 1u);
         } else if (size.depth > 1) {

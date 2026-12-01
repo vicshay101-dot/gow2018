@@ -158,7 +158,7 @@ if [ "${GOW3_GAME_TITLE:-}" = "CUSA07408" ] || [ "${GOW3_PATCH_STATUS:-}" = "gow
     export GOW3_WRITE_FAULT_SYNC=${GOW3_WRITE_FAULT_SYNC:-2}
     # GMEM/sysmem chosen by Turnip per pass; export TU_DEBUG=sysmem to force the old path.
     [ -n "${TU_DEBUG:-}" ] && export TU_DEBUG
-    export GOW3_ADPF=${GOW3_ADPF:-1}
+    export GOW3_ADPF=${GOW3_ADPF:-0}
     export GOW3_DRAW_PIPE=${GOW3_DRAW_PIPE:-1}
     export GOW3_COALESCE_COMPUTE_BARRIERS=${GOW3_COALESCE_COMPUTE_BARRIERS:-1}
     export GOW3_READBACK_LINEAR=${GOW3_READBACK_LINEAR:-0}
