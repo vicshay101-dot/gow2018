@@ -7,6 +7,7 @@
 #include <sys/resource.h>
 #endif
 #include <time.h>
+#include <cstdlib>
 #include <utility>
 #include "gow3_copy.h"
 #include "gow3_toggles.h"
@@ -1820,16 +1821,39 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
         }
         case PM4ItOpcode::ReleaseMem: {
             const auto* release_mem = reinterpret_cast<const PM4CmdReleaseMem*>(header);
-            if (rasterizer) {
-                // Run in stream order on the draw recording thread (like EventWriteEop) instead
-                // of stalling stage A across compute queues while stage B is busy.
-                const ReleaseMemTask task{*release_mem, queue.pipe_id};
-                if (rasterizer->RunInOrder(&RunReleaseMem, &task, sizeof(task),
-                                           Gow3Toggle::PipelinedMemoryWrites)) {
-                    NotePendingReleaseMem(*release_mem);
+            static const bool compute_release_pipe = [] {
+                const char* env = std::getenv("GOW3_COMPUTE_RELEASE_PIPE");
+                return env && env[0] == '1';
+            }();
+            if (compute_release_pipe) {
+                if (rasterizer) {
+                    const ReleaseMemTask task{*release_mem, queue.pipe_id};
+                    if (rasterizer->RunInOrder(&RunReleaseMem, &task, sizeof(task),
+                                               Gow3Toggle::PipelinedMemoryWrites)) {
+                        NotePendingReleaseMem(*release_mem);
+                    }
+                } else {
+                    SignalReleaseMem(*release_mem, queue.pipe_id);
                 }
             } else {
-                SignalReleaseMem(*release_mem, queue.pipe_id);
+                if (!rasterizer) {
+                    SignalReleaseMem(*release_mem, queue.pipe_id);
+                } else {
+                    if (!rasterizer->DrawPipeIdle()) {
+                        rasterizer->DrainDrawPipe(Vulkan::DrawPipe::ReasonCompute);
+                    }
+                    rasterizer->WaitHostCopies();
+                    rasterizer->WaitDeferredSignals();
+                    rasterizer->ProcessDownloadImages();
+                    release_mem->SignalFence(
+                        [pipe_id = queue.pipe_id] {
+                            Platform::IrqC::Instance()->Signal(
+                                static_cast<Platform::InterruptId>(pipe_id));
+                        },
+                        [this](VAddr dst, u16 gds_index, u16 num_dwords) {
+                            rasterizer->CopyBuffer(dst, gds_index, num_dwords * sizeof(u32), false, true);
+                        });
+                }
             }
             break;
         }

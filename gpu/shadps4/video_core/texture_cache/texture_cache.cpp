@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdlib>
 #include <cstring>
 #include <xxhash.h>
 #include <string>
@@ -38,6 +39,19 @@ namespace VideoCore {
 
 static constexpr u64 PageShift = 12;
 static constexpr u64 NumFramesBeforeRemoval = 32;
+
+static const bool GOW3_VIEW_CLAMP = [] {
+    const char* env = std::getenv("GOW3_VIEW_CLAMP");
+    return env && env[0] == '1';
+}();
+static const bool GOW3_MIP_HASH = [] {
+    const char* env = std::getenv("GOW3_MIP_HASH");
+    return env && env[0] == '1';
+}();
+static const bool GOW3_GC_IMAGE_BUDGET = [] {
+    const char* env = std::getenv("GOW3_GC_IMAGE_BUDGET");
+    return env && env[0] == '1';
+}();
 
 TextureCache::TextureCache(const Vulkan::Instance& instance_, Vulkan::Scheduler& scheduler_,
                            Vulkan::Runtime& runtime_, AmdGpu::Liverpool* liverpool_,
@@ -845,7 +859,8 @@ std::tuple<ImageId, int, int> TextureCache::ResolveOverlap(const ImageInfo& imag
         // expansion, recreating the pair over and over. Rebuild the entry as the requested
         // volume: the 2D-array and 3D layouts of the same extent are the same memory, so
         // ExpandImage's copy keeps the slices both descriptions share.
-        if (image_info.type == AmdGpu::ImageType::Color3D &&
+        if (GOW3_VIEW_CLAMP &&
+            image_info.type == AmdGpu::ImageType::Color3D &&
             cache_image.info.type != AmdGpu::ImageType::Color3D &&
             image_info.pixel_format == cache_image.info.pixel_format &&
             image_info.size.width == cache_image.info.size.width &&
@@ -865,10 +880,18 @@ std::tuple<ImageId, int, int> TextureCache::ResolveOverlap(const ImageInfo& imag
         // Expand 2D -> 3D one-way; never downgrade a cached 3D volume back to 2D, because a
         // 3D image already supports 2D/2DArray views via e2DArrayCompatible and downgrading
         // recreates the pair on every alternating draw.
-        if (image_info.guest_size == cache_image.info.guest_size &&
-            image_info.type == AmdGpu::ImageType::Color3D &&
-            cache_image.info.type != AmdGpu::ImageType::Color3D) {
-            return {ExpandImage(image_info, cache_image_id), -1, -1};
+        if (GOW3_VIEW_CLAMP) {
+            if (image_info.guest_size == cache_image.info.guest_size &&
+                image_info.type == AmdGpu::ImageType::Color3D &&
+                cache_image.info.type != AmdGpu::ImageType::Color3D) {
+                return {ExpandImage(image_info, cache_image_id), -1, -1};
+            }
+        } else {
+            if (image_info.guest_size == cache_image.info.guest_size &&
+                (image_info.type == AmdGpu::ImageType::Color3D ||
+                 cache_image.info.type == AmdGpu::ImageType::Color3D)) {
+                return {ExpandImage(image_info, cache_image_id), -1, -1};
+            }
         }
 
         const bool pow2_padding_only =
@@ -1166,6 +1189,9 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_fmt) {
         if (cached.view_mip >= 0 || cached.view_slice >= 0 || !cached.image_id) {
             return false;
         }
+        if (!slot_images.is_allocated(cached.image_id)) {
+            return false;
+        }
         const Image& image = slot_images[cached.image_id];
         return True(image.flags & ImageFlagBits::Registered) &&
                image.info.guest_address == info.guest_address &&
@@ -1303,9 +1329,10 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_fmt) {
         const u32 resolved_layers = image_resolved.info.props.is_volume
                                         ? image_resolved.info.size.depth
                                         : image_resolved.info.resources.layers;
-        const bool fewer_resources =
-            image_resolved.info.resources.levels < info.resources.levels ||
-            (!info.props.is_volume && resolved_layers < info.resources.layers);
+        const bool fewer_resources = GOW3_VIEW_CLAMP
+                                         ? (image_resolved.info.resources.levels < info.resources.levels ||
+                                            (!info.props.is_volume && resolved_layers < info.resources.layers))
+                                         : (image_resolved.info.resources < info.resources);
         if (exact_fmt && info.pixel_format != image_resolved.info.pixel_format) {
             // Cannot reuse this image as we need the exact requested format.
             image_id = {};
@@ -1594,7 +1621,7 @@ void TextureCache::RefreshImage(Image& image) {
     const u32 num_mips = image.info.resources.levels;
     const bool is_gpu_modified = True(image.flags & ImageFlagBits::GpuModified);
     const bool is_gpu_dirty = True(image.flags & ImageFlagBits::GpuDirty);
-    if (is_gpu_dirty) {
+    if (GOW3_MIP_HASH && is_gpu_dirty) {
         std::fill(image.mip_hashes.begin(), image.mip_hashes.end(), u64{0});
     }
 
@@ -1611,18 +1638,31 @@ void TextureCache::RefreshImage(Image& image) {
         // redundant reuploads when the mip bytes in guest memory did not change. Big streamed
         // images are left to the per-frame coalescing in UpdateImage: hashing megabytes on every
         // refresh costs more than the upload it would save.
-        if (!is_gpu_dirty &&
-            (is_gpu_modified || (image.info.guest_size >= (256ULL << 10) &&
-                                 image.info.guest_size <= (2ULL << 20))) &&
-            m < image.mip_hashes.size() &&
-            Core::Memory::Instance()->ClampRangeSize(image.info.guest_address + mip_offset,
-                                                     mip_size) == mip_size) {
-            const u8* addr = std::bit_cast<u8*>(image.info.guest_address);
-            const u64 hash = XXH3_64bits(addr + mip_offset, mip_size);
-            if (image.mip_hashes[m] == hash && (is_gpu_modified || hash != 0)) {
-                continue;
+        if (GOW3_MIP_HASH) {
+            if (!is_gpu_dirty &&
+                (is_gpu_modified || (image.info.guest_size >= (256ULL << 10) &&
+                                     image.info.guest_size <= (2ULL << 20))) &&
+                m < image.mip_hashes.size() &&
+                Core::Memory::Instance()->ClampRangeSize(image.info.guest_address + mip_offset,
+                                                         mip_size) == mip_size) {
+                const u8* addr = std::bit_cast<u8*>(image.info.guest_address);
+                const u64 hash = XXH3_64bits(addr + mip_offset, mip_size);
+                if (image.mip_hashes[m] == hash && (is_gpu_modified || hash != 0)) {
+                    continue;
+                }
+                image.mip_hashes[m] = hash;
             }
-            image.mip_hashes[m] = hash;
+        } else {
+            if (is_gpu_modified && !is_gpu_dirty && m < image.mip_hashes.size() &&
+                Core::Memory::Instance()->ClampRangeSize(image.info.guest_address + mip_offset,
+                                                         mip_size) == mip_size) {
+                const u8* addr = std::bit_cast<u8*>(image.info.guest_address);
+                const u64 hash = XXH3_64bits(addr + mip_offset, mip_size);
+                if (image.mip_hashes[m] == hash) {
+                    continue;
+                }
+                image.mip_hashes[m] = hash;
+            }
         }
         upload_bytes += mip_size;
 
@@ -1935,7 +1975,10 @@ void TextureCache::GarbageCollectImages() {
             // its critical mark - the 2 GiB buffer arena alone is more than the cap - so it
             // evicted ~15 images on every submission (305 in 5 s) and the draw that used them
             // uploaded them again (20-50 MB per frame, and 200-800 MB while an area streamed).
-            if (forced_budget) {
+            if (!GOW3_GC_IMAGE_BUDGET) {
+                total_used_memory = device_usage;
+                usage = total_used_memory;
+            } else if (forced_budget) {
                 usage = total_used_memory;
             } else {
                 usage = device_usage;
@@ -2017,7 +2060,7 @@ void TextureCache::GarbageCollectImages() {
         // textures from earlier passes in the same frame are not evicted mid-frame.
         configure(true);
         clean_only = true;
-        const u64 min_age = aggresive ? 16 : 32;
+        const u64 min_age = GOW3_GC_IMAGE_BUDGET ? (aggresive ? 16 : 32) : (aggresive ? 4 : 12);
         num_deletions = aggresive ? 96 : 32;
         if (gc_tick >= min_age) {
             lru_cache.ForEachItemBelow(gc_tick - min_age, clean_up);

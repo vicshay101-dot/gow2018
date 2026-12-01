@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdlib>
 #include "common/logging/log.h"
 #include "shader_recompiler/resource.h"
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
@@ -149,70 +150,81 @@ ImageView::ImageView(const Vulkan::Instance& instance, const ImageViewInfo& info
         }
     }
 
-    // gow3: a view must match the image it views and stay inside its subresources. God of War
-    // describes the same memory with several descriptors (a volume, a 2D array, a render
-    // target), so the cache can hand back an image created for a different one of them. A 3D
-    // view on a 2D image, or a view naming more layers/levels than the image holds, is invalid
-    // Vulkan: the texture unit reads past the image and the screen fills with coloured streaks.
-    // ResolveOverlap expands the cached image for a volume request; this is the last line of
-    // defence for the cases it cannot cover, and it makes the view well-defined instead of
-    // leaving the read to the driver.
+    static const bool view_clamp_enabled = [] {
+        const char* env = std::getenv("GOW3_VIEW_CLAMP");
+        return env && env[0] == '1';
+    }();
+
     vk::ImageViewType view_type = ConvertImageViewType(info.type);
     u32 base_layer = info.range.base.layer;
     u32 layer_count = info.range.extent.layers;
-    const u32 levels = std::max(image.info.resources.levels, 1u);
-    const u32 base_level = std::min(info.range.base.level, levels - 1);
-    u32 level_count = std::clamp(info.range.extent.levels, 1u, levels - base_level);
+    u32 base_level = info.range.base.level;
+    u32 level_count = info.range.extent.levels;
 
-    if (image.info.props.is_volume) {
-        if (view_type == vk::ImageViewType::e3D) {
-            // A 3D view always starts at slice 0 and must have layerCount == 1 in Vulkan.
-            base_layer = 0;
-            layer_count = 1;
-        } else {
-            // Vulkan allows 2D / 2D-array views of a 3D image (via e2DArrayCompatible) only
-            // for a single mip level and slices within that mip's depth.
-            if (view_type == vk::ImageViewType::e1D) {
-                view_type = vk::ImageViewType::e2D;
-            } else if (view_type != vk::ImageViewType::e2D &&
-                       view_type != vk::ImageViewType::e2DArray) {
-                view_type = vk::ImageViewType::e2DArray;
-            }
-            if (view_type == vk::ImageViewType::e2D && !instance.Is2dViewOf3dSupported()) {
-                view_type = vk::ImageViewType::e2DArray;
-            }
-            level_count = 1;
-            const u32 mip_depth = std::max(image.info.size.depth >> base_level, 1u);
-            base_layer = std::min(base_layer, mip_depth - 1);
-            layer_count = (view_type == vk::ImageViewType::e2D)
-                              ? 1u
-                              : std::clamp(layer_count, 1u, mip_depth - base_layer);
-        }
-    } else {
-        const bool image_is_1d = image.info.type == AmdGpu::ImageType::Color1D ||
-                                 image.info.type == AmdGpu::ImageType::Color1DArray;
-        const u32 layers = std::max(image.info.resources.layers, 1u);
-        base_layer = std::min(base_layer, layers - 1);
-        if (image_is_1d) {
-            if (view_type != vk::ImageViewType::e1D && view_type != vk::ImageViewType::e1DArray) {
-                view_type =
-                    (layer_count > 1) ? vk::ImageViewType::e1DArray : vk::ImageViewType::e1D;
-            }
-        } else {
+    if (view_clamp_enabled) {
+        // gow3: a view must match the image it views and stay inside its subresources. God of War
+        // describes the same memory with several descriptors (a volume, a 2D array, a render
+        // target), so the cache can hand back an image created for a different one of them. A 3D
+        // view on a 2D image, or a view naming more layers/levels than the image holds, is invalid
+        // Vulkan: the texture unit reads past the image and the screen fills with coloured streaks.
+        // ResolveOverlap expands the cached image for a volume request; this is the last line of
+        // defence for the cases it cannot cover, and it makes the view well-defined instead of
+        // leaving the read to the driver.
+        const u32 levels = std::max(image.info.resources.levels, 1u);
+        base_level = std::min(info.range.base.level, levels - 1);
+        level_count = std::clamp(info.range.extent.levels, 1u, levels - base_level);
+
+        if (image.info.props.is_volume) {
             if (view_type == vk::ImageViewType::e3D) {
-                // A volume view needs a volume image: read the slice the descriptor starts at.
-                view_type = vk::ImageViewType::e2DArray;
+                // A 3D view always starts at slice 0 and must have layerCount == 1 in Vulkan.
+                base_layer = 0;
                 layer_count = 1;
-            } else if (view_type == vk::ImageViewType::e1D) {
-                view_type = vk::ImageViewType::e2D;
-            } else if (view_type == vk::ImageViewType::e1DArray) {
-                view_type = vk::ImageViewType::e2DArray;
+            } else {
+                // Vulkan allows 2D / 2D-array views of a 3D image (via e2DArrayCompatible) only
+                // for a single mip level and slices within that mip's depth.
+                if (view_type == vk::ImageViewType::e1D) {
+                    view_type = vk::ImageViewType::e2D;
+                } else if (view_type != vk::ImageViewType::e2D &&
+                           view_type != vk::ImageViewType::e2DArray) {
+                    view_type = vk::ImageViewType::e2DArray;
+                }
+                if (view_type == vk::ImageViewType::e2D && !instance.Is2dViewOf3dSupported()) {
+                    view_type = vk::ImageViewType::e2DArray;
+                }
+                level_count = 1;
+                const u32 mip_depth = std::max(image.info.size.depth >> base_level, 1u);
+                base_layer = std::min(base_layer, mip_depth - 1);
+                layer_count = (view_type == vk::ImageViewType::e2D)
+                                  ? 1u
+                                  : std::clamp(layer_count, 1u, mip_depth - base_layer);
             }
-        }
-        if (view_type == vk::ImageViewType::e2D || view_type == vk::ImageViewType::e1D) {
-            layer_count = 1;
         } else {
-            layer_count = std::clamp(layer_count, 1u, layers - base_layer);
+            const bool image_is_1d = image.info.type == AmdGpu::ImageType::Color1D ||
+                                     image.info.type == AmdGpu::ImageType::Color1DArray;
+            const u32 layers = std::max(image.info.resources.layers, 1u);
+            base_layer = std::min(base_layer, layers - 1);
+            if (image_is_1d) {
+                if (view_type != vk::ImageViewType::e1D &&
+                    view_type != vk::ImageViewType::e1DArray) {
+                    view_type =
+                        (layer_count > 1) ? vk::ImageViewType::e1DArray : vk::ImageViewType::e1D;
+                }
+            } else {
+                if (view_type == vk::ImageViewType::e3D) {
+                    // A volume view needs a volume image: read the slice the descriptor starts at.
+                    view_type = vk::ImageViewType::e2DArray;
+                    layer_count = 1;
+                } else if (view_type == vk::ImageViewType::e1D) {
+                    view_type = vk::ImageViewType::e2D;
+                } else if (view_type == vk::ImageViewType::e1DArray) {
+                    view_type = vk::ImageViewType::e2DArray;
+                }
+            }
+            if (view_type == vk::ImageViewType::e2D || view_type == vk::ImageViewType::e1D) {
+                layer_count = 1;
+            } else {
+                layer_count = std::clamp(layer_count, 1u, layers - base_layer);
+            }
         }
     }
 
@@ -237,10 +249,15 @@ ImageView::ImageView(const Vulkan::Instance& instance, const ImageViewInfo& info
             .layerCount = layer_count,
         },
     };
-    if (!IsViewTypeCompatible(info.type, image.info.type) ||
-        view_type != ConvertImageViewType(info.type) ||
-        base_layer != info.range.base.layer || layer_count != info.range.extent.layers ||
-        base_level != info.range.base.level || level_count != info.range.extent.levels) {
+    if (!view_clamp_enabled) {
+        if (!IsViewTypeCompatible(info.type, image.info.type)) {
+            LOG_ERROR(Render_Vulkan, "image view type {} is incompatible with image type {}",
+                      magic_enum::enum_name(info.type), magic_enum::enum_name(image.info.type));
+        }
+    } else if (!IsViewTypeCompatible(info.type, image.info.type) ||
+               view_type != ConvertImageViewType(info.type) ||
+               base_layer != info.range.base.layer || layer_count != info.range.extent.layers ||
+               base_level != info.range.base.level || level_count != info.range.extent.levels) {
         static std::atomic<u32> reported{0};
         if (reported.fetch_add(1, std::memory_order_relaxed) < 16) {
             LOG_WARNING(Render_Vulkan,

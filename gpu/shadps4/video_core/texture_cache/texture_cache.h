@@ -208,7 +208,12 @@ public:
         ApplyBackingWrites();
         Image& image = slot_images[image_id];
         const u64 current_frame = Gow3Stats::gpu_frames.load(std::memory_order_relaxed);
+        static const bool mip_hash_enabled = [] {
+            const char* env = std::getenv("GOW3_MIP_HASH");
+            return env && env[0] == '1';
+        }();
         const bool defer_large_cpu_reupload =
+            mip_hash_enabled &&
             image.info.guest_size >= (8ULL << 20) &&
             True(image.flags & ImageFlagBits::CpuDirty) &&
             False(image.flags & (ImageFlagBits::GpuDirty | ImageFlagBits::GpuModified)) &&

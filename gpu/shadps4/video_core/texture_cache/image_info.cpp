@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdlib>
 #include "common/assert.h"
 #include "common/logging/log.h"
 #include "core/libraries/kernel/process.h"
@@ -20,14 +21,21 @@ using Libraries::VideoOut::TilingMode;
 using VideoOutFormat = Libraries::VideoOut::PixelFormat;
 
 namespace {
-u64 GuestImageBytes(const Extent3D& size, u32 layers, u32 pitch, u32 num_bits) {
-    const u64 texels = u64{std::max(size.width, pitch)} * size.height * size.depth * layers;
+u64 GuestImageBytes(const Extent3D& size, u32 layers, u32 pitch, u32 num_bits,
+                    bool preserve_tiled_pitch) {
+    const u64 width = preserve_tiled_pitch ? std::max(size.width, pitch) : size.width;
+    const u64 texels = width * size.height * size.depth * layers;
     const u64 bytes = texels * std::max(num_bits, 1u) / 8;
     return bytes + bytes / 4; // rough mip-chain overhead
 }
 } // namespace
 
 void ClampGuestImageSize(Extent3D& size, u32& layers, u32& pitch, u32 num_bits, bool is_volume) {
+    static const bool preserve_tiled_pitch = [] {
+        const char* env = std::getenv("GOW3_PRESERVE_TILED_PITCH");
+        return env && env[0] == '1';
+    }();
+
     const Extent3D original = size;
     const u32 original_layers = layers;
     const u32 original_pitch = pitch;
@@ -39,21 +47,25 @@ void ClampGuestImageSize(Extent3D& size, u32& layers, u32& pitch, u32 num_bits, 
     }
     layers = std::clamp(layers, 1u, MaxGuestImageLayers);
     pitch = std::clamp(pitch, 1u, MaxGuestImageWidth);
-    // Reject corrupt pitches (e.g. width 640 with pitch 10494), while preserving legitimate
-    // tiled row alignments (e.g. 640->768, 320->384, 80->128).
-    if (pitch > std::max(size.width * 2, size.width + 256u)) {
+    if (preserve_tiled_pitch && pitch > std::max(size.width * 2, size.width + 256u)) {
+        // Reject corrupt pitches (e.g. width 640 with pitch 10494), while preserving legitimate
+        // tiled row alignments (e.g. 640->768, 320->384, 80->128).
         pitch = size.width;
     }
 
     u32 shrinks = 0;
-    while (GuestImageBytes(size, layers, pitch, num_bits) > MaxGuestImageBytes && shrinks < 20) {
-        if (layers > 32) {
+    while (GuestImageBytes(size, layers, pitch, num_bits, preserve_tiled_pitch) >
+               MaxGuestImageBytes &&
+           shrinks < 20) {
+        if (preserve_tiled_pitch && layers > 32) {
             layers = std::max(layers / 2, 1u);
-        } else if (size.depth > 128) {
+        } else if (preserve_tiled_pitch && size.depth > 128) {
             size.depth = std::max(size.depth / 2, 1u);
         } else if (size.width > 1 && size.width >= size.height && size.width >= size.depth) {
             size.width = std::max(size.width / 2, 1u);
-            pitch = std::min(pitch, size.width);
+            if (preserve_tiled_pitch) {
+                pitch = std::min(pitch, size.width);
+            }
         } else if (size.height > 1 && size.height >= size.depth) {
             size.height = std::max(size.height / 2, 1u);
         } else if (size.depth > 1) {
@@ -65,10 +77,14 @@ void ClampGuestImageSize(Extent3D& size, u32& layers, u32& pitch, u32 num_bits, 
         }
         ++shrinks;
     }
-    // Only clamp pitch down when width itself was shrunk; normal tiled surfaces (e.g. 640x360
-    // with pitch 768) legitimately have pitch > size.width, and clamping pitch to width
-    // corrupts their row stride.
-    if (size.width < original.width) {
+    if (!preserve_tiled_pitch) {
+        // A smaller width needs a smaller row pitch, otherwise the mip layout still describes the
+        // full surface.
+        pitch = std::min(pitch, std::max(size.width, 1u));
+    } else if (size.width < original.width) {
+        // Only clamp pitch down when width itself was shrunk; normal tiled surfaces (e.g. 640x360
+        // with pitch 768) legitimately have pitch > size.width, and clamping pitch to width
+        // corrupts their row stride.
         pitch = std::min(pitch, std::max(size.width, 1u));
     }
 
