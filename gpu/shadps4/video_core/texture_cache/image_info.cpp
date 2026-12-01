@@ -57,9 +57,7 @@ void ClampGuestImageSize(Extent3D& size, u32& layers, u32& pitch, u32 num_bits, 
     }
     // A smaller width needs a smaller row pitch, otherwise the mip layout still describes the
     // full surface.
-    if (size.width < original.width && pitch > size.width) {
-        pitch = std::max(size.width, 1u);
-    }
+    pitch = std::min(pitch, std::max(size.width, 1u));
 
     if (size == original && layers == original_layers && pitch == original_pitch) {
         return;
