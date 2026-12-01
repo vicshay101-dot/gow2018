@@ -152,7 +152,7 @@ ImageView::ImageView(const Vulkan::Instance& instance, const ImageViewInfo& info
 
     static const bool view_clamp_enabled = [] {
         const char* env = std::getenv("GOW3_VIEW_CLAMP");
-        return env && env[0] == '1';
+        return !env || env[0] != '0';
     }();
 
     vk::ImageViewType view_type = ConvertImageViewType(info.type);

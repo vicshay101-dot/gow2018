@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <mutex>
 #include <span>
 #include <unordered_map>
 
@@ -103,6 +104,10 @@ public:
 
     vk::Queue GetPresentQueue() const {
         return present_queue;
+    }
+
+    std::mutex& GetQueueMutex() const {
+        return queue_mutex;
     }
 
     TracyVkCtx GetProfilerContext() const {
@@ -562,6 +567,7 @@ private:
     vk::Queue present_queue;
     vk::Queue graphics_queue;
     vk::Queue sparse_queue;
+    mutable std::mutex queue_mutex;
     std::vector<vk::PhysicalDevice> physical_devices;
     std::vector<std::string> available_extensions;
     std::unordered_map<vk::Format, vk::FormatProperties3> format_properties;

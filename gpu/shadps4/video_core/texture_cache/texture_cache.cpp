@@ -42,15 +42,15 @@ static constexpr u64 NumFramesBeforeRemoval = 32;
 
 static const bool GOW3_VIEW_CLAMP = [] {
     const char* env = std::getenv("GOW3_VIEW_CLAMP");
-    return env && env[0] == '1';
+    return !env || env[0] != '0';
 }();
 static const bool GOW3_MIP_HASH = [] {
     const char* env = std::getenv("GOW3_MIP_HASH");
-    return env && env[0] == '1';
+    return !env || env[0] != '0';
 }();
 static const bool GOW3_GC_IMAGE_BUDGET = [] {
     const char* env = std::getenv("GOW3_GC_IMAGE_BUDGET");
-    return env && env[0] == '1';
+    return !env || env[0] != '0';
 }();
 
 TextureCache::TextureCache(const Vulkan::Instance& instance_, Vulkan::Scheduler& scheduler_,

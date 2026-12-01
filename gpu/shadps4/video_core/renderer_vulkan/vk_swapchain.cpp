@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
+#include <mutex>
 #include "common/assert.h"
 #include "common/logging/log.h"
 #include "core/emulator_settings.h"
@@ -114,7 +115,11 @@ void Swapchain::SetHDR(bool hdr) {
         return;
     }
 
-    auto result = instance.GetDevice().waitIdle();
+    vk::Result result{};
+    {
+        std::scoped_lock queue_lock{instance.GetQueueMutex()};
+        result = instance.GetDevice().waitIdle();
+    }
     if (result != vk::Result::eSuccess) {
         LOG_WARNING(ImGui, "Failed to wait for Vulkan device idle on mode change: {}",
                     vk::to_string(result));
@@ -160,7 +165,11 @@ bool Swapchain::Present() {
         .pImageIndices = &image_index,
     };
 
-    auto result = instance.GetPresentQueue().presentKHR(present_info);
+    vk::Result result{};
+    {
+        std::scoped_lock queue_lock{instance.GetQueueMutex()};
+        result = instance.GetPresentQueue().presentKHR(present_info);
+    }
     if (result == vk::Result::eErrorOutOfDateKHR || result == vk::Result::eSuboptimalKHR) {
         needs_recreation = true;
     } else {
@@ -250,7 +259,12 @@ void Swapchain::UpdateVsync() {
     if (Gow3Settings::Get().vsync == vsync) {
         return;
     }
-    if (const auto result = instance.GetDevice().waitIdle(); result != vk::Result::eSuccess) {
+    vk::Result vsync_wait_result{};
+    {
+        std::scoped_lock queue_lock{instance.GetQueueMutex()};
+        vsync_wait_result = instance.GetDevice().waitIdle();
+    }
+    if (const auto result = vsync_wait_result; result != vk::Result::eSuccess) {
         LOG_WARNING(Render_Vulkan, "Failed to wait for the device before a VSync change: {}",
                     vk::to_string(result));
     }
@@ -293,7 +307,11 @@ void Swapchain::SetSurfaceProperties() {
 
 void Swapchain::Destroy() {
     vk::Device device = instance.GetDevice();
-    const auto wait_result = device.waitIdle();
+    vk::Result wait_result{};
+    {
+        std::scoped_lock queue_lock{instance.GetQueueMutex()};
+        wait_result = device.waitIdle();
+    }
     if (wait_result != vk::Result::eSuccess) {
         LOG_WARNING(Render_Vulkan, "Failed to wait for device to become idle: {}",
                     vk::to_string(wait_result));

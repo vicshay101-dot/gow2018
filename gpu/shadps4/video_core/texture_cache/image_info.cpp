@@ -33,7 +33,7 @@ u64 GuestImageBytes(const Extent3D& size, u32 layers, u32 pitch, u32 num_bits,
 void ClampGuestImageSize(Extent3D& size, u32& layers, u32& pitch, u32 num_bits, bool is_volume) {
     static const bool preserve_tiled_pitch = [] {
         const char* env = std::getenv("GOW3_PRESERVE_TILED_PITCH");
-        return env && env[0] == '1';
+        return !env || env[0] != '0';
     }();
 
     const Extent3D original = size;

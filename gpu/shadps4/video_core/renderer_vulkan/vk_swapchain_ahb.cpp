@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <mutex>
 #include "common/assert.h"
 #include "gow3_settings.h"
 #include "common/logging/log.h"
@@ -254,7 +255,11 @@ void Swapchain::Recreate(u32 width_, u32 height_) {
 
 void Swapchain::Destroy() {
     vk::Device device = instance.GetDevice();
-    const auto wait_result = device.waitIdle();
+    vk::Result wait_result{};
+    {
+        std::scoped_lock queue_lock{instance.GetQueueMutex()};
+        wait_result = device.waitIdle();
+    }
     if (wait_result != vk::Result::eSuccess) {
         LOG_WARNING(Render_Vulkan, "Failed to wait for device to become idle: {}",
                     vk::to_string(wait_result));
@@ -391,7 +396,11 @@ int Swapchain::ExportPresentReady() {
                       "back to waiting for the GPU on every frame",
                       vk::to_string(result));
         }
-        const auto idle = instance.GetDevice().waitIdle();
+        vk::Result idle{};
+        {
+            std::scoped_lock queue_lock{instance.GetQueueMutex()};
+            idle = instance.GetDevice().waitIdle();
+        }
         ASSERT_MSG(idle == vk::Result::eSuccess, "waitIdle failed: {}", vk::to_string(idle));
         return -1;
     }

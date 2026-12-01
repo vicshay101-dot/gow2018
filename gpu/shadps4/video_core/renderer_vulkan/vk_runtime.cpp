@@ -65,7 +65,7 @@ static std::pair<u32, u32> SanitizeCopyLayers(const VideoCore::ImageInfo& src_in
     } else {
         static const bool view_clamp_enabled = [] {
             const char* env = std::getenv("GOW3_VIEW_CLAMP");
-            return env && env[0] == '1';
+            return !env || env[0] != '0';
         }();
         if (!view_clamp_enabled) {
             // For 2D <-> 3D copies, 2D layer count must equal 3D depth.

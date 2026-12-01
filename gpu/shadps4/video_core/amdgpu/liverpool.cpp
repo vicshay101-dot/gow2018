@@ -1823,7 +1823,7 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
             const auto* release_mem = reinterpret_cast<const PM4CmdReleaseMem*>(header);
             static const bool compute_release_pipe = [] {
                 const char* env = std::getenv("GOW3_COMPUTE_RELEASE_PIPE");
-                return env && env[0] == '1';
+                return !env || env[0] != '0';
             }();
             if (compute_release_pipe) {
                 if (rasterizer) {
