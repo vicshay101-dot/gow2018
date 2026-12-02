@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstdlib>
 #include <vector>
@@ -279,6 +280,14 @@ bool ShouldSkipVolumetricFog(u64 pgm_hash) {
     }();
     if (!skip_list.empty() &&
         std::find(skip_list.begin(), skip_list.end(), pgm_hash) != skip_list.end()) {
+        return true;
+    }
+    static const bool skip_broken_particles = [] {
+        const char* env = std::getenv("GOW3_SKIP_BROKEN_PARTICLES");
+        return !env || env[0] != '0';
+    }();
+    if (skip_broken_particles &&
+        (pgm_hash == 0x38c7b95bULL || pgm_hash == 0xc78d8517ULL || pgm_hash == 0xcbfa423fULL)) {
         return true;
     }
     // Never throttle cs c6d0b871 or its vertical blur consumer cs d127d058 (they share
@@ -1186,6 +1195,11 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const PreparedDraw* pre
     if (!pipeline) {
         return;
     }
+    for (const auto* stage : pipeline->GetStages()) {
+        if (stage && ShouldSkipVolumetricFog(stage->pgm_hash)) {
+            return;
+        }
+    }
     const DrawPredication pred{.predicated = liverpool->IsPacketPredicated()};
     if (pipelined && FilterDrawPasses()) {
         PostDraw(pipeline, used_prepared, is_indexed, index_offset, pred);
@@ -1462,6 +1476,11 @@ void Rasterizer::DrawIndirect(bool is_indexed, VAddr arg_address, u32 offset, u3
     const GraphicsPipeline* pipeline = pipeline_cache.GetGraphicsPipeline(params);
     if (!pipeline) {
         return;
+    }
+    for (const auto* stage : pipeline->GetStages()) {
+        if (stage && ShouldSkipVolumetricFog(stage->pgm_hash)) {
+            return;
+        }
     }
     const IndirectDraw indirect = {arg_address + offset, count_address, stride, max_count};
     const DrawPredication pred{.predicated = liverpool->IsPacketPredicated()};
@@ -2070,11 +2089,15 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
                     vk::DescriptorImageInfo fallback{};
                     const bool has_fallback =
                         resolve_view(target_image_desc.GetSharp(*stage), fallback);
-                    if (r_idx == 0) {
+                    if (!has_first_fallback && has_fallback) {
                         first_fallback = fallback;
-                        has_first_fallback = has_fallback;
+                        has_first_fallback = true;
                     }
                     const u32 slice_base = r_idx * Shader::Info::BindlessSlotsPerRecipe;
+                    std::array<vk::DescriptorImageInfo, Shader::Info::BindlessSlotsPerRecipe>
+                        recipe_entries{};
+                    vk::DescriptorImageInfo local_fallback = fallback;
+                    bool has_local_fallback = has_fallback;
                     for (u32 k = 0; k < Shader::Info::BindlessSlotsPerRecipe; ++k) {
                         vk::DescriptorImageInfo entry{};
                         bool filled = false;
@@ -2091,8 +2114,30 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
                                 filled = resolve_view(tsharp, entry);
                             }
                         }
+                        if (filled) {
+                            recipe_entries[k] = entry;
+                            if (!has_local_fallback) {
+                                local_fallback = entry;
+                                has_local_fallback = true;
+                            }
+                            if (!has_first_fallback) {
+                                first_fallback = entry;
+                                has_first_fallback = true;
+                            }
+                        }
+                    }
+                    for (u32 k = 0; k < Shader::Info::BindlessSlotsPerRecipe; ++k) {
                         stage_bindless_imgs[slice_base + k] =
-                            (!filled && has_fallback) ? fallback : entry;
+                            recipe_entries[k].imageView != VK_NULL_HANDLE
+                                ? recipe_entries[k]
+                                : (has_local_fallback ? local_fallback : vk::DescriptorImageInfo{});
+                    }
+                }
+                for (u32 slot = 0; slot < num_recipes * Shader::Info::BindlessSlotsPerRecipe;
+                     ++slot) {
+                    if (stage_bindless_imgs[slot].imageView == VK_NULL_HANDLE &&
+                        has_first_fallback) {
+                        stage_bindless_imgs[slot] = first_fallback;
                     }
                 }
                 for (u32 slot = num_recipes * Shader::Info::BindlessSlotsPerRecipe;
@@ -2165,7 +2210,7 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
                         return true;
                     };
                     vk::DescriptorImageInfo storage_fallback{};
-                    const bool has_storage_fallback =
+                    bool has_storage_fallback =
                         resolve_storage(storage_target.GetSharp(*stage), storage_fallback);
                     for (u32 k = 0; k < 64u; ++k) {
                         vk::DescriptorImageInfo entry{};
@@ -2184,8 +2229,19 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
                                 filled = resolve_storage(tsharp, entry);
                             }
                         }
+                        if (filled && !has_storage_fallback) {
+                            storage_fallback = entry;
+                            has_storage_fallback = true;
+                        }
                         stage_bindless_store[k] =
                             (!filled && has_storage_fallback) ? storage_fallback : entry;
+                    }
+                    if (has_storage_fallback) {
+                        for (u32 k = 0; k < 64u; ++k) {
+                            if (stage_bindless_store[k].imageView == VK_NULL_HANDLE) {
+                                stage_bindless_store[k] = storage_fallback;
+                            }
+                        }
                     }
                     set_writes.push_back(vk::WriteDescriptorSet{
                         .dstSet = VK_NULL_HANDLE,

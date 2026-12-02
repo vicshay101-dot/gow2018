@@ -218,7 +218,7 @@ ImageInfo::ImageInfo(const AmdGpu::ColorBuffer& buffer, AmdGpu::CbDbExtent hint)
     ClampGuestImageSize(size, resources.layers, pitch, num_bits, false);
     if (props.is_tiled) {
         guest_size = buffer.GetColorSliceSize() * resources.layers;
-        mips_layout[0] = MipInfo(guest_size, pitch, buffer.Height(), 0);
+        mips_layout[0] = MipInfo(guest_size, pitch, std::min(buffer.Height(), size.height), 0);
     } else {
         std::tie(std::ignore, std::ignore, guest_size) =
             ImageSizeLinearAligned(pitch, size.height, num_bits, num_samples);
@@ -253,7 +253,7 @@ ImageInfo::ImageInfo(const AmdGpu::DepthBuffer& buffer, u32 num_slices, VAddr ht
     guest_address = write_buffer ? buffer.DepthWriteAddress() : buffer.DepthAddress();
     if (props.is_tiled) {
         guest_size = buffer.GetDepthSliceSize() * resources.layers;
-        mips_layout[0] = MipInfo(guest_size, pitch, buffer.Height(), 0);
+        mips_layout[0] = MipInfo(guest_size, pitch, std::min(buffer.Height(), size.height), 0);
     } else {
         std::tie(std::ignore, std::ignore, guest_size) =
             ImageSizeLinearAligned(pitch, size.height, num_bits, num_samples);
