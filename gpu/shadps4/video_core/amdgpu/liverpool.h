@@ -83,7 +83,7 @@ struct Liverpool {
     void RecordPendingFence(VAddr address, u64 data, u32 num_bytes, u32 source);
     void NotePendingFences(const auto& event);
     void NotePendingReleaseMem(const struct PM4CmdReleaseMem& release_mem);
-    bool PendingFenceValue(VAddr address, u32& value);
+    bool PendingFenceValue(VAddr address, u32& value, bool* reached_out = nullptr);
     void NotePendingWrite(const struct PM4CmdWriteData& write_data, u32 num_bytes);
     /// gow3: running checksum of graphics-register packets (see ApplyGraphicsRegisterPacket).
     u64 gfx_reg_checksum{};

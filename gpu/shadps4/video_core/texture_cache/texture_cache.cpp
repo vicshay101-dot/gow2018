@@ -1338,11 +1338,25 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_fmt) {
             image_id = {};
             created.reason = "exact format";
         } else if (fewer_resources) {
-            // The image was clearly picked up wrong.
-            FreeImage(image_id);
+            // The image was clearly picked up wrong, but only drop it when nothing is using it.
+            // gow3: a descriptor that asks for more levels/layers than the cached image holds
+            // (God of War's 7094-layer T#, clamped to 1023 only in the view range) used to free
+            // the live image here on every draw: the atlas it held (the torso of the character)
+            // vanished and the free/rebuild churn cost most of the frame rate. The request still
+            // gets its own image below; the old one stays until the normal LRU eviction.
+            const bool in_use =
+                image_resolved.binding.is_bound || image_resolved.binding.is_target ||
+                scheduler.CurrentTick() - image_resolved.tick_accessed_last <=
+                    NumFramesBeforeRemoval;
+            if (in_use) {
+                LOG_WARNING(Render_Vulkan, "Image overlap resolve failed (image in use, kept)");
+                created.reason = "fewer resources, kept";
+            } else {
+                FreeImage(image_id);
+                LOG_WARNING(Render_Vulkan, "Image overlap resolve failed");
+                created.reason = "fewer resources";
+            }
             image_id = {};
-            LOG_WARNING(Render_Vulkan, "Image overlap resolve failed");
-            created.reason = "fewer resources";
         }
     }
     // Create and register a new image

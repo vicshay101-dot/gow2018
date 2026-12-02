@@ -8,6 +8,7 @@
 #endif
 #include <time.h>
 #include <cstdlib>
+#include <thread>
 #include <utility>
 #include "gow3_copy.h"
 #include "gow3_toggles.h"
@@ -535,9 +536,15 @@ void Liverpool::NotePendingWrite(const PM4CmdWriteData& write_data, u32 num_byte
         {write_data.Address<VAddr>(), data, num_bytes, rasterizer->DrawPipeHead()});
 }
 
-bool Liverpool::PendingFenceValue(VAddr address, u32& value) {
+bool Liverpool::PendingFenceValue(VAddr address, u32& value, bool* reached_out) {
+    if (reached_out) {
+        *reached_out = false;
+    }
     for (auto it = pending_fences.rbegin(); it != pending_fences.rend(); ++it) {
         if (rasterizer->DrawPipeReached(it->position)) {
+            if (reached_out) {
+                *reached_out = true;
+            }
             break; // written already: memory holds it (or a later write)
         }
         if (address >= it->address && address + sizeof(u32) <= it->address + it->num_bytes) {
@@ -1424,18 +1431,27 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
                 }
                 // gow3: a fence handed to the draw recording thread counts as written: that
                 // thread runs everything in stream order.
+                bool fence_reached = false;
                 if (u32 value; wait_reg_mem->mem_space.Value() ==
                                    PM4CmdWaitRegMem::MemSpace::Memory &&
                                !Gow3Toggle::Disabled(Gow3Toggle::PendingFenceWaits) &&
-                               PendingFenceValue(wait_reg_mem->Address<VAddr>(), value) &&
+                               PendingFenceValue(wait_reg_mem->Address<VAddr>(), value, &fence_reached) &&
                                wait_reg_mem->TestValue(value)) {
                     break;
                 }
                 // Else the value may come from a fence that thread has yet to write: let it
-                // catch up before yielding to other queues.
+                // catch up before yielding to other queues. If the fence was already reached
+                // in the draw pipe, prefer yielding briefly over an expensive drain.
+                u32 reached_yields = 0;
                 while (!wait_reg_mem->Test(regs.reg_array)) {
                     if (rasterizer && !rasterizer->DrawPipeIdle()) {
+                        if (fence_reached && reached_yields < 64) {
+                            ++reached_yields;
+                            std::this_thread::yield();
+                            continue;
+                        }
                         rasterizer->DrainDrawPipe(static_cast<u32>(opcode));
+                        reached_yields = 0;
                         continue;
                     }
                     YIELD_GFX();
@@ -1803,16 +1819,26 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
             ASSERT(wait_reg_mem->engine.Value() == PM4CmdWaitRegMem::Engine::Me);
             // gow3: a fence handed to the draw recording thread counts as written: that
             // thread runs everything in stream order.
+            bool fence_reached = false;
             if (u32 value; wait_reg_mem->mem_space.Value() ==
                                PM4CmdWaitRegMem::MemSpace::Memory &&
                            !Gow3Toggle::Disabled(Gow3Toggle::PendingFenceWaits) &&
-                           PendingFenceValue(wait_reg_mem->Address<VAddr>(), value) &&
+                           PendingFenceValue(wait_reg_mem->Address<VAddr>(), value, &fence_reached) &&
                            wait_reg_mem->TestValue(value)) {
                 break;
             }
+            // If the fence was already reached in the draw pipe, prefer yielding briefly
+            // over an expensive drain; fall back to drain after a small bound to avoid deadlock.
+            u32 reached_yields = 0;
             while (!wait_reg_mem->Test(regs.reg_array)) {
                 if (rasterizer && !rasterizer->DrawPipeIdle()) {
+                    if (fence_reached && reached_yields < 64) {
+                        ++reached_yields;
+                        std::this_thread::yield();
+                        continue;
+                    }
                     rasterizer->DrainDrawPipe(Vulkan::DrawPipe::ReasonCompute);
+                    reached_yields = 0;
                     continue;
                 }
                 YIELD_ASC(vqid);
