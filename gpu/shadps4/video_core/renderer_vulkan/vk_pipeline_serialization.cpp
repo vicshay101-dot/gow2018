@@ -32,8 +32,8 @@
 
 namespace Serialization {
 /* You should increment versions below once corresponding serialization scheme is changed. */
-static constexpr u32 ShaderBinaryVersion = 30u; // gow3: default-on Float MRT + storage image NaN/Inf sanitize
-static constexpr u32 ShaderMetaVersion = 30u; // gow3: default-on Float MRT + storage image NaN/Inf sanitize
+static constexpr u32 ShaderBinaryVersion = 31u; // gow3: revert default-on MRT/ImageWrite sanitize; discard v30 cache
+static constexpr u32 ShaderMetaVersion = 31u; // gow3: revert default-on MRT/ImageWrite sanitize; discard v30 cache
 static constexpr u32 PipelineKeyVersion = 6u; // gow3: per-stage bindless array layout + conditional storage
 } // namespace Serialization
 

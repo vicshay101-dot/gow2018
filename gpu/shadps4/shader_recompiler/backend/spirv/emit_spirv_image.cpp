@@ -3,7 +3,6 @@
 
 #include <array>
 #include <cstdio>
-#include <cstdlib>
 #include <mutex>
 #include <unordered_set>
 #include <boost/container/static_vector.hpp>
@@ -434,20 +433,7 @@ void EmitImageWrite(EmitContext& ctx, IR::Inst* inst, u32 handle, Id coords, Id 
         image_ptr = ctx.OpAccessChain(single_image_ptr_type, image_ptr, std::array{safe_lod});
     }
     const Id image = ctx.OpLoad(texture.image_type, image_ptr);
-    Id texel = texture.is_integer ? ctx.OpBitcast(color_type, color) : color;
-    if (!texture.is_integer && color_type.value == ctx.F32[4].value) {
-        static const bool sanitize = [] {
-            const char* env = std::getenv("GOW3_MRT_SANITIZE");
-            return !env || env[0] != '0';
-        }();
-        if (sanitize) {
-            const Id is_nan{ctx.OpIsNan(ctx.U1[4], color)};
-            const Id clamped{ctx.OpFClamp(ctx.F32[4], color,
-                                          ctx.ConstF32(-65504.f, -65504.f, -65504.f, -65504.f),
-                                          ctx.ConstF32(65504.f, 65504.f, 65504.f, 65504.f))};
-            texel = ctx.OpSelect(ctx.F32[4], is_nan, ctx.ConstF32(0.f, 0.f, 0.f, 0.f), clamped);
-        }
-    }
+    const Id texel = texture.is_integer ? ctx.OpBitcast(color_type, color) : color;
     ctx.OpImageWrite(image, coords, texel, operands.mask, operands.operands);
 }
 
