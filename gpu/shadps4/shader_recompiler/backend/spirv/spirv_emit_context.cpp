@@ -1237,11 +1237,14 @@ Id EmitContext::DefineUfloatM5ToFloat32(u32 mantissa_bits, const std::string_vie
     const Id c{OpFMul(F32[1], scale,
                       OpFAdd(F32[1], ConstF32(1.f),
                              OpFDiv(F32[1], mantissa_f, ConstF32(f32(1 << mantissa_bits)))))};
-    // Exponent 31 encodes Inf/NaN in 10/11-bit float formats; flush to 0.0f to avoid
-    // spreading NaN/Inf through post-processing on Turnip/Adreno.
+    // Exponent 31 encodes +Inf (mantissa == 0) or NaN (mantissa != 0) in 10/11-bit float formats;
+    // saturate +Inf to finite 65024.f and flush NaN to 0.0f to avoid black skin/artifacts.
+    const Id inf_or_nan{
+        OpSelect(F32[1], OpIEqual(U1[1], mantissa, u32_zero_value), ConstF32(65024.f),
+                 f32_zero_value)};
     const Id result{OpSelect(F32[1], OpIEqual(U1[1], exponent, u32_zero_value), a,
                              OpSelect(F32[1], OpIEqual(U1[1], exponent, ConstU32(31U)),
-                                      f32_zero_value, c))};
+                                      inf_or_nan, c))};
     OpReturnValue(result);
     OpFunctionEnd();
     return func;

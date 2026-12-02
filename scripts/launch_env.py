@@ -146,7 +146,7 @@ def derive(game, config, state_path, env):
         updates['GOW3_READBACK_LINEAR'] = env.get('GOW3_READBACK_LINEAR', '0')
         updates['GOW3_SCREEN_W'] = env.get('GOW3_SCREEN_W', default_w)
         updates['GOW3_SCREEN_H'] = env.get('GOW3_SCREEN_H', default_h)
-        updates['GOW3_HOT_PAGES'] = env.get('GOW3_HOT_PAGES', '0')
+        updates['GOW3_HOT_PAGES'] = env.get('GOW3_HOT_PAGES', '1')
         updates['GOW3_WRITE_FAULT_SYNC'] = env.get('GOW3_WRITE_FAULT_SYNC', '2')
         updates['GOW3_DOWNLOAD_WINDOW_MB'] = env.get('GOW3_DOWNLOAD_WINDOW_MB', '4')
         updates['GOW3_ANDROID_8GB_MEMORY'] = env.get('GOW3_ANDROID_8GB_MEMORY', '1')

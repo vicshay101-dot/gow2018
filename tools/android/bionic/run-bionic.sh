@@ -100,7 +100,6 @@ unset GOW3_RENDER_RES GOW3_SCENE_SCALE GOW3_STREAM_MEMORY
 export GOW3_READBACKS=${GOW3_READBACKS:-1}
 # 0 = no speculative draw preparation on Android (policy from the 3.0.0 fork: SCHED_IDLE
 # workers competed with FEX/GPU submission on 8 cores). Set GOW3_PREP_WORKERS=2 to A/B.
-export GOW3_PREP_WORKERS=${GOW3_PREP_WORKERS:-0}
 export GOW3_PERF_DIAG=${GOW3_PERF_DIAG:-0}
 
 # Performance report every 5 s in the log
@@ -164,7 +163,7 @@ if [ "${GOW3_GAME_TITLE:-}" = "CUSA07408" ] || [ "${GOW3_PATCH_STATUS:-}" = "gow
     export GOW3_READBACK_LINEAR=${GOW3_READBACK_LINEAR:-0}
     export GOW3_DEFERRED_READBACK=${GOW3_DEFERRED_READBACK:-0}
     export GOW3_STALE_READBACK=${GOW3_STALE_READBACK:-0}
-    export GOW3_HOT_PAGES=${GOW3_HOT_PAGES:-0}
+    export GOW3_HOT_PAGES=${GOW3_HOT_PAGES:-1}
     export GOW3_PREP_WORKERS=${GOW3_PREP_WORKERS:-2}
     export GOW3_PERF_DIAG=${GOW3_PERF_DIAG:-0}
     # 2 MiB write-fault window + 4 MiB read-download window + 3 GiB GC cap (prevents Android OOM)
@@ -182,6 +181,9 @@ if [ "${GOW3_GAME_TITLE:-}" = "CUSA07408" ] || [ "${GOW3_PATCH_STATUS:-}" = "gow
     export GOW3_DESCRIPTOR_TEMPLATE=${GOW3_DESCRIPTOR_TEMPLATE:-0}
     export GOW3_VSYNC=${GOW3_VSYNC:-0}
 fi
+
+# Default for non-CUSA07408 games; CUSA07408 sets 2 in the block above.
+export GOW3_PREP_WORKERS=${GOW3_PREP_WORKERS:-0}
 
 # Allow user gow3.env to override any settings at runtime without rebuild:
 [ -f "$base/gow3.env" ] && . "$base/gow3.env"

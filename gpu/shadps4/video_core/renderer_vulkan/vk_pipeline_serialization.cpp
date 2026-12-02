@@ -32,8 +32,8 @@
 
 namespace Serialization {
 /* You should increment versions below once corresponding serialization scheme is changed. */
-static constexpr u32 ShaderBinaryVersion = 33u; // gow3: scalar-only ImageWrite sanitize default-on; discard v32 cache
-static constexpr u32 ShaderMetaVersion = 33u; // gow3: scalar-only ImageWrite sanitize default-on; discard v32 cache
+static constexpr u32 ShaderBinaryVersion = 34u; // gow3: saturate Ufloat11/10 +Inf to 65024.f; discard v33 cache
+static constexpr u32 ShaderMetaVersion = 34u; // gow3: saturate Ufloat11/10 +Inf to 65024.f; discard v33 cache
 static constexpr u32 PipelineKeyVersion = 6u; // gow3: per-stage bindless array layout + conditional storage
 } // namespace Serialization
 
