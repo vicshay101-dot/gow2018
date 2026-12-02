@@ -3,6 +3,7 @@
 
 #include <array>
 #include <cstdio>
+#include <cstdlib>
 #include <mutex>
 #include <unordered_set>
 #include <boost/container/static_vector.hpp>
@@ -433,7 +434,27 @@ void EmitImageWrite(EmitContext& ctx, IR::Inst* inst, u32 handle, Id coords, Id 
         image_ptr = ctx.OpAccessChain(single_image_ptr_type, image_ptr, std::array{safe_lod});
     }
     const Id image = ctx.OpLoad(texture.image_type, image_ptr);
-    const Id texel = texture.is_integer ? ctx.OpBitcast(color_type, color) : color;
+    Id texel = texture.is_integer ? ctx.OpBitcast(color_type, color) : color;
+    if (!texture.is_integer) {
+        static const bool sanitize = [] {
+            const char* env = std::getenv("GOW3_IMAGE_WRITE_SANITIZE");
+            return !env || env[0] != '0';
+        }();
+        if (sanitize) {
+            const Id f32_min = ctx.ConstF32(-65504.f);
+            const Id f32_max = ctx.ConstF32(65504.f);
+            const Id f32_zero = ctx.ConstF32(0.f);
+            std::array<Id, 4> sanitized{};
+            for (u32 i = 0; i < 4; ++i) {
+                const Id c = ctx.OpCompositeExtract(ctx.F32[1], color, i);
+                const Id is_nan = ctx.OpIsNan(ctx.U1[1], c);
+                const Id clamped = ctx.OpFClamp(ctx.F32[1], c, f32_min, f32_max);
+                sanitized[i] = ctx.OpSelect(ctx.F32[1], is_nan, f32_zero, clamped);
+            }
+            texel = ctx.OpCompositeConstruct(ctx.F32[4], sanitized[0], sanitized[1], sanitized[2],
+                                             sanitized[3]);
+        }
+    }
     ctx.OpImageWrite(image, coords, texel, operands.mask, operands.operands);
 }
 

@@ -231,7 +231,14 @@ Id EmitUnpackSnorm2_10_10_10(EmitContext& ctx, Id value) {
     const auto as_float{ctx.OpConvertSToF(ctx.F32[4], unpacked)};
     const auto snorm_div{ctx.ConstantComposite(ctx.F32[4], ctx.ConstF32(511.f), ctx.ConstF32(511.f),
                                                ctx.ConstF32(511.f), ctx.ConstF32(1.f))};
-    return ctx.OpFDiv(ctx.F32[4], as_float, snorm_div);
+    const auto divided{ctx.OpFDiv(ctx.F32[4], as_float, snorm_div)};
+    const auto snorm_clamp_min{
+        ctx.ConstantComposite(ctx.F32[4], ctx.ConstF32(-1.f), ctx.ConstF32(-1.f),
+                          ctx.ConstF32(-1.f), ctx.ConstF32(-1.f))};
+    const auto snorm_clamp_max{
+        ctx.ConstantComposite(ctx.F32[4], ctx.ConstF32(1.f), ctx.ConstF32(1.f),
+                          ctx.ConstF32(1.f), ctx.ConstF32(1.f))};
+    return ctx.OpFClamp(ctx.F32[4], divided, snorm_clamp_min, snorm_clamp_max);
 }
 
 Id EmitPackUint2_10_10_10(EmitContext& ctx, Id value) {
