@@ -164,7 +164,7 @@ if [ "${GOW3_GAME_TITLE:-}" = "CUSA07408" ] || [ "${GOW3_PATCH_STATUS:-}" = "gow
     export GOW3_DEFERRED_READBACK=${GOW3_DEFERRED_READBACK:-0}
     export GOW3_STALE_READBACK=${GOW3_STALE_READBACK:-0}
     export GOW3_HOT_PAGES=${GOW3_HOT_PAGES:-1}
-    export GOW3_PREP_WORKERS=${GOW3_PREP_WORKERS:-2}
+    export GOW3_PREP_WORKERS=${GOW3_PREP_WORKERS:-0}
     export GOW3_PERF_DIAG=${GOW3_PERF_DIAG:-0}
     # 2 MiB write-fault window + 4 MiB read-download window + 3 GiB GC cap (prevents Android OOM)
     export GOW3_FAULT_WINDOW=${GOW3_FAULT_WINDOW:-2048}

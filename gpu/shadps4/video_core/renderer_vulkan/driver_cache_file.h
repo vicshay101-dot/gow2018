@@ -34,7 +34,7 @@ inline std::vector<std::uint8_t> Encode(std::span<const std::uint8_t> data, cons
         auto* bytes = reinterpret_cast<const std::uint8_t*>(&value);
         out.insert(out.end(), bytes, bytes + sizeof(value));
     };
-    append(std::uint32_t{0x35434447}); // GDC5
+    append(std::uint32_t{0x36434447}); // GDC6
     append(id.vendor); append(id.device); append(id.driver);
     out.insert(out.end(), id.uuid.begin(), id.uuid.end());
     append(std::uint64_t(data.size())); append(Checksum(data));
@@ -47,7 +47,7 @@ inline std::vector<std::uint8_t> Decode(std::span<const std::uint8_t> file, cons
     std::uint64_t size{}, hash{};
     std::memcpy(header.data(), file.data(), 16);
     std::memcpy(&size, file.data() + 32, 8); std::memcpy(&hash, file.data() + 40, 8);
-    if (header != std::array<std::uint32_t, 4>{0x35434447, id.vendor, id.device, id.driver} ||
+    if (header != std::array<std::uint32_t, 4>{0x36434447, id.vendor, id.device, id.driver} ||
         std::memcmp(file.data() + 16, id.uuid.data(), 16) || size != file.size() - 48) return {};
     const auto data = file.subspan(48);
     if (!ValidPayload(data, id) || Checksum(data) != hash) return {};
