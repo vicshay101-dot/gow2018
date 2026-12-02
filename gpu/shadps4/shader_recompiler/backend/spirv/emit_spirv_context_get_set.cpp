@@ -291,10 +291,10 @@ void EmitSetAttribute(EmitContext& ctx, IR::Attribute attr, Id value, u32 elemen
         } else if (is_float_mrt) {
             // NaN/Inf written to float (R16G16B16A16_SFLOAT etc.) render targets spread through
             // bloom/volumetrics/tonemap and show up as solid cyan/yellow blocks. Flush NaN to 0
-            // and clamp to the finite fp16 range. Opt-in with GOW3_MRT_SANITIZE=1.
+            // and clamp to the finite fp16 range. Disable with GOW3_MRT_SANITIZE=0.
             static const bool enabled = [] {
                 const char* env = std::getenv("GOW3_MRT_SANITIZE");
-                return env && env[0] == '1';
+                return !env || env[0] != '0';
             }();
             if (enabled) {
                 const Id is_nan{ctx.OpIsNan(ctx.U1[1], value)};
