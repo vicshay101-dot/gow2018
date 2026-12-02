@@ -44,9 +44,10 @@ static const bool GOW3_VIEW_CLAMP = [] {
     const char* env = std::getenv("GOW3_VIEW_CLAMP");
     return !env || env[0] != '0';
 }();
+// Opt-in: mip hash can keep dynamic/streamed textures (clothes/normals/lighting) stale for 1 frame.
 static const bool GOW3_MIP_HASH = [] {
     const char* env = std::getenv("GOW3_MIP_HASH");
-    return !env || env[0] != '0';
+    return env && env[0] == '1';
 }();
 static const bool GOW3_GC_IMAGE_BUDGET = [] {
     const char* env = std::getenv("GOW3_GC_IMAGE_BUDGET");

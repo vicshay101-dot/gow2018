@@ -210,7 +210,7 @@ public:
         const u64 current_frame = Gow3Stats::gpu_frames.load(std::memory_order_relaxed);
         static const bool mip_hash_enabled = [] {
             const char* env = std::getenv("GOW3_MIP_HASH");
-            return !env || env[0] != '0';
+            return env && env[0] == '1';
         }();
         const bool defer_large_cpu_reupload =
             mip_hash_enabled &&

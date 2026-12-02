@@ -283,8 +283,20 @@ void EmitSetAttribute(EmitContext& ctx, IR::Attribute attr, Id value, u32 elemen
                 return false;
             }
             const u32 mrt_index = u32(attr) - u32(IR::Attribute::RenderTarget0);
-            return ctx.runtime_info.hw.fs.color_buffers[mrt_index].num_format ==
-                   AmdGpu::NumberFormat::Float;
+            const auto& cb = ctx.runtime_info.hw.fs.color_buffers[mrt_index];
+            if (cb.num_format != AmdGpu::NumberFormat::Float) {
+                return false;
+            }
+            switch (cb.data_format) {
+            case AmdGpu::DataFormat::Format16:
+            case AmdGpu::DataFormat::Format16_16:
+            case AmdGpu::DataFormat::Format16_16_16_16:
+            case AmdGpu::DataFormat::Format10_11_11:
+            case AmdGpu::DataFormat::Format11_11_10:
+                return true;
+            default:
+                return false;
+            }
         }();
         if (is_integer) {
             ctx.OpStore(pointer, ctx.OpBitcast(component_type, value));
