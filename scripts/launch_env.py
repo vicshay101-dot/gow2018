@@ -151,11 +151,13 @@ def derive(game, config, state_path, env):
         updates['GOW3_DOWNLOAD_WINDOW_MB'] = env.get('GOW3_DOWNLOAD_WINDOW_MB', '4')
         updates['GOW3_ANDROID_8GB_MEMORY'] = env.get('GOW3_ANDROID_8GB_MEMORY', '1')
         updates['GOW3_GC_BUDGET_MB'] = env.get('GOW3_GC_BUDGET_MB', '1536')
-        # Turnip: let the driver pick GMEM (tiled) vs sysmem per render pass instead of
-        # forcing sysmem for every pass (GPU-tick waits were ~20% of the frame).
-        # TU_DEBUG=sysmem restores the old behaviour.
-        if env.get('TU_DEBUG'):
-            updates['TU_DEBUG'] = env['TU_DEBUG']
+        # Turnip: force the sysmem path for every render pass. On Adreno 7xx/8xx the driver's
+        # GMEM (tiled) path flickers on multi-target passes, and the GPU is mostly idle here
+        # (GPU ticks ~4%), so tiling buys nothing.
+        # TU_DEBUG=none (or an empty value) lets the driver pick GMEM per pass again.
+        tu_debug = env.get('TU_DEBUG', 'sysmem').strip()
+        if tu_debug.lower() not in ('', 'none'):
+            updates['TU_DEBUG'] = tu_debug
         updates['GOW3_SHADOW_RATE'] = env.get('GOW3_SHADOW_RATE', '1')
         updates['GOW3_VOLFOG_RATE'] = env.get('GOW3_VOLFOG_RATE', '1')
         updates['GOW3_VOL3D_RATE'] = env.get('GOW3_VOL3D_RATE', '1')

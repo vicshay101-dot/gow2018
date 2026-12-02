@@ -155,8 +155,13 @@ if [ "${GOW3_GAME_TITLE:-}" = "CUSA07408" ] || [ "${GOW3_PATCH_STATUS:-}" = "gow
     export GOW3_READBACKS=${GOW3_READBACKS:-1}
     export GOW3_ASYNC_BUFFER_READBACK=${GOW3_ASYNC_BUFFER_READBACK:-1}
     export GOW3_WRITE_FAULT_SYNC=${GOW3_WRITE_FAULT_SYNC:-2}
-    # GMEM/sysmem chosen by Turnip per pass; export TU_DEBUG=sysmem to force the old path.
-    [ -n "${TU_DEBUG:-}" ] && export TU_DEBUG
+    # Turnip: force the sysmem path (GMEM tiling flickers on multi-target passes on Adreno
+    # 7xx/8xx, and the GPU is mostly idle here). TU_DEBUG=none (or an empty value) lets the
+    # driver pick GMEM per pass; any other value (e.g. sysmem,nolrz) is passed through.
+    case "${TU_DEBUG-sysmem}" in
+        ''|none|NONE|None) unset TU_DEBUG ;;
+        *) export TU_DEBUG="${TU_DEBUG-sysmem}" ;;
+    esac
     export GOW3_ADPF=${GOW3_ADPF:-0}
     export GOW3_DRAW_PIPE=${GOW3_DRAW_PIPE:-1}
     export GOW3_COALESCE_COMPUTE_BARRIERS=${GOW3_COALESCE_COMPUTE_BARRIERS:-1}

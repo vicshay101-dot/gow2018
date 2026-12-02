@@ -721,7 +721,7 @@ def main():
                 for env_var, default_disable, label, compiler in (
                     ('GOW3_GOW2018_DISABLE_MOTION_BLUR', '1', 'motion blur', compile_gow2018_motion_blur_patches),
                     ('GOW3_GOW2018_DISABLE_SSR', '1', 'SSR', compile_gow2018_ssr_patches),
-                    ('GOW3_GOW2018_DISABLE_SSAO', '0', 'SSAO+SSR', compile_gow2018_ssao_patches),
+                    ('GOW3_GOW2018_DISABLE_SSAO', '1', 'SSAO+SSR', compile_gow2018_ssao_patches),
                     ('GOW3_GOW2018_DISABLE_BLOOM', '0', 'bloom', compile_gow2018_bloom_patches),
                 ):
                     if os.environ.get(env_var, default_disable) != '0':
