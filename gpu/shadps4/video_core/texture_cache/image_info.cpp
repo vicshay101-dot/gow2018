@@ -304,7 +304,7 @@ ImageInfo::ImageInfo(const AmdGpu::Image& image, const Shader::ImageResource& de
         max_extent = std::bit_ceil(max_extent);
     }
     const u32 requested_levels = resources.levels;
-    const u32 valid_levels = std::min(MaxGuestImageLevels, std::bit_width(max_extent));
+    const u32 valid_levels = std::min<u32>(MaxGuestImageLevels, std::bit_width(max_extent));
     if (requested_levels > valid_levels) {
         static std::atomic<u32> level_reports{0};
         if (level_reports.fetch_add(1, std::memory_order_relaxed) < 16) {
