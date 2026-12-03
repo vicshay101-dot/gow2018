@@ -50,6 +50,10 @@ struct ImageProperties {
     u32 is_block : 1;
     u32 is_depth : 1;
     u32 has_stencil : 1;
+    // gow3: the guest descriptor was nonsense (impossible layer count, row pitch far beyond the
+    // width, or more mips than the extent allows) and had to be clamped. FindImage uses this to
+    // keep a live render target instead of creating a new black image for that draw.
+    u32 corrupt_descriptor : 1;
 };
 
 struct ImageInfo {

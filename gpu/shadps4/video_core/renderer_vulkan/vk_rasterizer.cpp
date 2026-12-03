@@ -2000,13 +2000,23 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
 
                 for (u32 r_idx = 0; r_idx < num_recipes; ++r_idx) {
                     const auto& recipe = stage->bindless_image_recipes[r_idx];
-                    const auto& target_image_desc = stage->images[recipe.image_binding];
+                    // gow3: a recipe that survived recompilation with a stale handle must not
+                    // index the stage's image list out of bounds: the read sharp would be random
+                    // memory parsed as a T#. Clamp to the last valid image; the table resolution
+                    // below still decides the actual view and falls back to the recipe's sharp.
+                    if (stage->images.empty()) {
+                        continue;
+                    }
+                    const u32 binding_index = std::min<u32>(
+                        recipe.image_binding, static_cast<u32>(stage->images.size() - 1));
+                    const auto& target_image_desc = stage->images[binding_index];
                     VAddr table_base_addr = 0;
-                    if (recipe.table_is_buffer) {
+                    if (recipe.table_is_buffer &&
+                        recipe.table_buf_handle < stage->buffers.size()) {
                         const auto buf =
                             stage->buffers[recipe.table_buf_handle].GetSharp(*stage);
                         table_base_addr = buf.base_address;
-                    } else {
+                    } else if (!recipe.table_is_buffer) {
                         const u32 lo = stage->ReadUdSharp<u32>(recipe.table_ptr_lo_dw);
                         const u32 hi = stage->ReadUdSharp<u32>(recipe.table_ptr_hi_dw);
                         table_base_addr =
@@ -2167,9 +2177,13 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
                 if (st_recipe) {
                     VAddr st_table_base_addr = 0;
                     if (st_recipe->table_is_buffer) {
-                        const auto buf =
-                            stage->buffers[st_recipe->table_buf_handle].GetSharp(*stage);
-                        st_table_base_addr = buf.base_address;
+                        if (st_recipe->table_buf_handle < stage->buffers.size()) {
+                            const auto buf =
+                                stage->buffers[st_recipe->table_buf_handle].GetSharp(*stage);
+                            st_table_base_addr = buf.base_address;
+                        }
+                        // gow3: a stale buffer handle leaves the table address at zero, so the
+                        // storage array falls back to the recipe's own sharp.
                     } else {
                         const u32 lo = stage->ReadUdSharp<u32>(st_recipe->table_ptr_lo_dw);
                         const u32 hi = stage->ReadUdSharp<u32>(st_recipe->table_ptr_hi_dw);

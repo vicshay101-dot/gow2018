@@ -285,15 +285,37 @@ ImageInfo::ImageInfo(const AmdGpu::Image& image, const Shader::ImageResource& de
     num_bits = NumBitsPerBlock(image.GetDataFmt());
     bank_swizzle = image.GetBankSwizzle();
 
-    const bool corrupt_upper_sharp =
-        resources.layers > MaxGuestImageLayers &&
-        pitch > std::max(size.width * 2, size.width + 256u);
+    const bool corrupt_layers = resources.layers > MaxGuestImageLayers;
+    const bool corrupt_pitch = pitch > std::max(size.width * 2, size.width + 256u);
+    const bool corrupt_upper_sharp = corrupt_layers && corrupt_pitch;
 
     guest_address = image.Address();
     ClampGuestImageSize(size, resources.layers, pitch, num_bits, props.is_volume);
     if (corrupt_upper_sharp) {
         resources.levels = 1u;
     }
+
+    // gow3: a corrupted T# (bindless r128 descriptors can be read as 8 dwords, so words 4-7 may
+    // hold unrelated SGPR data) carries an arbitrary mip count. A mip chain is never longer than
+    // the extent allows, and mips_layout only has MaxGuestImageLevels entries, so clamp before
+    // UpdateSize, the Vulkan image and the view clamps index it.
+    u32 max_extent = std::max({size.width, size.height, size.depth});
+    if (props.is_pow2) {
+        max_extent = std::bit_ceil(max_extent);
+    }
+    const u32 requested_levels = resources.levels;
+    const u32 valid_levels = std::min(MaxGuestImageLevels, std::bit_width(max_extent));
+    if (requested_levels > valid_levels) {
+        static std::atomic<u32> level_reports{0};
+        if (level_reports.fetch_add(1, std::memory_order_relaxed) < 16) {
+            LOG_WARNING(Render_Vulkan, "clamping image mip count {} to {} for {}x{}x{}",
+                        requested_levels, valid_levels, size.width, size.height, size.depth);
+        }
+        resources.levels = valid_levels;
+    }
+    resources.levels = std::max(resources.levels, 1u);
+    props.corrupt_descriptor =
+        corrupt_layers || corrupt_pitch || resources.levels < requested_levels;
 
     alt_tile = Libraries::Kernel::sceKernelIsNeoMode() && image.alt_tile_mode;
     UpdateSize();
@@ -307,6 +329,9 @@ bool ImageInfo::IsCompatible(const ImageInfo& info) const {
 
 void ImageInfo::UpdateSize() {
     guest_size = 0;
+    // gow3: mips_layout has exactly MaxGuestImageLevels entries. Every descriptor path clamps
+    // earlier; keep the loop bounded here too so a future caller cannot write past the array.
+    resources.levels = std::clamp(resources.levels, 1u, MaxGuestImageLevels);
     for (s32 mip = 0; mip < resources.levels; ++mip) {
         u32 mip_w = pitch >> mip;
         u32 mip_h = size.height >> mip;
