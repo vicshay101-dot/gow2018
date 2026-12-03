@@ -32,8 +32,8 @@
 
 namespace Serialization {
 /* You should increment versions below once corresponding serialization scheme is changed. */
-static constexpr u32 ShaderBinaryVersion = 36u; // gow3: restrict MRT fp16 sanitize to 16/10-11 bit float MRTs; discard v35 cache
-static constexpr u32 ShaderMetaVersion = 36u; // gow3: restrict MRT fp16 sanitize to 16/10-11 bit float MRTs; discard v35 cache
+static constexpr u32 ShaderBinaryVersion = 37u; // gow3: fix f32_to_uf11/10 exponent bias & GCN CLAMP/LEGACY NaN; discard v36 cache
+static constexpr u32 ShaderMetaVersion = 37u; // gow3: fix f32_to_uf11/10 exponent bias & GCN CLAMP/LEGACY NaN; discard v36 cache
 static constexpr u32 PipelineKeyVersion = 6u; // gow3: per-stage bindless array layout + conditional storage
 } // namespace Serialization
 

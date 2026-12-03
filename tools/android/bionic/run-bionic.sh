@@ -156,11 +156,12 @@ if [ "${GOW3_GAME_TITLE:-}" = "CUSA07408" ] || [ "${GOW3_PATCH_STATUS:-}" = "gow
     export GOW3_ASYNC_BUFFER_READBACK=${GOW3_ASYNC_BUFFER_READBACK:-1}
     export GOW3_WRITE_FAULT_SYNC=${GOW3_WRITE_FAULT_SYNC:-2}
     # Turnip: force the sysmem path (GMEM tiling flickers on multi-target passes on Adreno
-    # 7xx/8xx, and the GPU is mostly idle here). TU_DEBUG=none (or an empty value) lets the
-    # driver pick GMEM per pass; any other value (e.g. sysmem,nolrz) is passed through.
-    case "${TU_DEBUG-sysmem}" in
-        ''|none|NONE|None) unset TU_DEBUG ;;
-        *) export TU_DEBUG="${TU_DEBUG-sysmem}" ;;
+    # 7xx/8xx, and the GPU is mostly idle here). TU_DEBUG=none (or gmem) lets the driver pick
+    # GMEM per pass; an empty value falls back to sysmem; any other value (e.g. sysmem,nolrz)
+    # is passed through.
+    case "${TU_DEBUG:-sysmem}" in
+        none|NONE|None|gmem|GMEM) unset TU_DEBUG ;;
+        *) export TU_DEBUG="${TU_DEBUG:-sysmem}" ;;
     esac
     export GOW3_ADPF=${GOW3_ADPF:-0}
     export GOW3_DRAW_PIPE=${GOW3_DRAW_PIPE:-1}
@@ -193,6 +194,12 @@ export GOW3_PREP_WORKERS=${GOW3_PREP_WORKERS:-0}
 # Allow user gow3.env to override any settings at runtime without rebuild:
 [ -f "$base/gow3.env" ] && . "$base/gow3.env"
 [ -r /storage/emulated/0/Download/Logs/gow3.env ] && . /storage/emulated/0/Download/Logs/gow3.env
+if [ "${GOW3_GAME_TITLE:-}" = "CUSA07408" ] || [ "${GOW3_PATCH_STATUS:-}" = "gow2018-fork-active" ]; then
+    case "${TU_DEBUG:-sysmem}" in
+        none|NONE|None|gmem|GMEM) unset TU_DEBUG ;;
+        *) export TU_DEBUG="${TU_DEBUG:-sysmem}" ;;
+    esac
+fi
 
 echo "GOW3_NATIVE_RESOLUTION: status=${GOW3_RESOLUTION_STATUS:-unknown} eboot_res=${GOW3_GOW2018_EBOOT_RES:-0}(${GOW3_PATCH_INPUT_RES:-native}) screen=${GOW3_SCREEN_W:-0}x${GOW3_SCREEN_H:-0} readbacks=${GOW3_READBACKS:-1} async_buf=${GOW3_ASYNC_BUFFER_READBACK:-0} draw_pipe=${GOW3_DRAW_PIPE:-1} cs_coalesce=${GOW3_COALESCE_COMPUTE_BARRIERS:-0} hot_pages=${GOW3_HOT_PAGES:-0} prep=${GOW3_PREP_WORKERS:-0}"
 echo "Game language: system_param=${GOW3_LANGUAGE:-1} (1=English, 7=Portuguese, 17=Portuguese-Brazil)"

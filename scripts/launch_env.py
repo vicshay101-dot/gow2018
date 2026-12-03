@@ -154,9 +154,10 @@ def derive(game, config, state_path, env):
         # Turnip: force the sysmem path for every render pass. On Adreno 7xx/8xx the driver's
         # GMEM (tiled) path flickers on multi-target passes, and the GPU is mostly idle here
         # (GPU ticks ~4%), so tiling buys nothing.
-        # TU_DEBUG=none (or an empty value) lets the driver pick GMEM per pass again.
-        tu_debug = env.get('TU_DEBUG', 'sysmem').strip()
-        if tu_debug.lower() not in ('', 'none'):
+        # TU_DEBUG=none (or gmem) lets the driver pick GMEM per pass again; an empty string
+        # still falls back to sysmem so blank gow3.env lines do not silently disable it.
+        tu_debug = (env.get('TU_DEBUG') or 'sysmem').strip()
+        if tu_debug.lower() not in ('none', 'gmem'):
             updates['TU_DEBUG'] = tu_debug
         updates['GOW3_SHADOW_RATE'] = env.get('GOW3_SHADOW_RATE', '1')
         updates['GOW3_VOLFOG_RATE'] = env.get('GOW3_VOLFOG_RATE', '1')

@@ -1162,8 +1162,8 @@ Id EmitContext::DefineFloat32ToUfloatM5(u32 mantissa_bits, const std::string_vie
     AddLabel();
 
     const auto raw_value{OpBitcast(U32[1], value)};
-    const auto exponent{
-        OpBitcast(S32[1], OpBitFieldSExtract(U32[1], raw_value, ConstU32(23U), ConstU32(8U)))};
+    const auto raw_exp{OpBitFieldUExtract(U32[1], raw_value, ConstU32(23U), ConstU32(8U))};
+    const auto exponent{OpISub(S32[1], OpBitcast(S32[1], raw_exp), ConstS32(127))};
     const auto sign{OpBitFieldUExtract(U32[1], raw_value, ConstU32(31U), ConstU32(1U))};
 
     const auto is_zero{OpLogicalOr(U1[1], OpIEqual(U1[1], raw_value, ConstU32(0U)),
@@ -1194,13 +1194,16 @@ Id EmitContext::DefineFloat32ToUfloatM5(u32 mantissa_bits, const std::string_vie
         OpSelect(U32[1], norm_overflow, OpShiftRightLogical(U32[1], norm_mantissa, ConstU32(1U)),
                  norm_mantissa),
         ConstU32((1U << mantissa_bits) - 1))};
-    const auto norm_final_exponent{OpBitcast(
-        U32[1],
+    const auto norm_final_exp_s32{
         OpIAdd(S32[1],
                OpSelect(S32[1], norm_overflow, OpIAdd(S32[1], exponent, ConstS32(1)), exponent),
-               ConstS32(15)))};
-    const auto norm{OpBitFieldInsert(U32[1], norm_final_mantissa, norm_final_exponent,
-                                     ConstU32(mantissa_bits), ConstU32(5U))};
+               ConstS32(15))};
+    const auto norm_final_exponent{OpBitcast(U32[1], norm_final_exp_s32)};
+    const auto norm_unclamped{OpBitFieldInsert(U32[1], norm_final_mantissa, norm_final_exponent,
+                                               ConstU32(mantissa_bits), ConstU32(5U))};
+    const auto is_max_finite{OpSGreaterThanEqual(U1[1], norm_final_exp_s32, ConstS32(31))};
+    const auto max_finite_uf{ConstU32((30U << mantissa_bits) | ((1U << mantissa_bits) - 1U))};
+    const auto norm{OpSelect(U32[1], is_max_finite, max_finite_uf, norm_unclamped)};
 
     const auto result{OpSelect(U32[1], is_zero, ConstU32(0U),
                                OpSelect(U32[1], is_nan, ConstU32(31u << mantissa_bits | 1U),

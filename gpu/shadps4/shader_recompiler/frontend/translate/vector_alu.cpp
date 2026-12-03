@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <limits>
 #include "shader_recompiler/frontend/opcodes.h"
 #include "shader_recompiler/frontend/translate/translate.h"
 #include "shader_recompiler/ir/attribute.h"
@@ -24,7 +25,7 @@ void Translator::EmitVectorAlu(const GcnInst& inst) {
     case Opcode::V_SUBREV_F32:
         return V_SUBREV_F32(inst);
     case Opcode::V_MAC_LEGACY_F32:
-        return V_MAC_F32(inst);
+        return V_MAC_F32(inst, true);
     case Opcode::V_MUL_LEGACY_F32:
         return V_MUL_LEGACY_F32(inst);
     case Opcode::V_MUL_F32:
@@ -168,25 +169,25 @@ void Translator::EmitVectorAlu(const GcnInst& inst) {
     case Opcode::V_EXP_F32:
         return V_EXP_F32(inst);
     case Opcode::V_LOG_CLAMP_F32:
-        return V_LOG_F32(inst);
+        return V_LOG_F32(inst, true);
     case Opcode::V_LOG_F32:
-        return V_LOG_F32(inst);
+        return V_LOG_F32(inst, false);
     case Opcode::V_RCP_F32:
-        return V_RCP_F32(inst);
+        return V_RCP_F32(inst, false);
     case Opcode::V_RCP_LEGACY_F32:
         return V_RCP_LEGACY_F32(inst);
     case Opcode::V_RCP_F64:
         return V_RCP_F64(inst);
     case Opcode::V_RCP_IFLAG_F32:
-        return V_RCP_F32(inst);
+        return V_RCP_F32(inst, false);
     case Opcode::V_RCP_CLAMP_F32:
-        return V_RCP_F32(inst);
+        return V_RCP_F32(inst, true);
     case Opcode::V_RSQ_CLAMP_F32:
-        return V_RSQ_F32(inst);
+        return V_RSQ_F32(inst, true);
     case Opcode::V_RSQ_LEGACY_F32:
-        return V_RSQ_F32(inst);
+        return V_RSQ_F32(inst, true);
     case Opcode::V_RSQ_F32:
-        return V_RSQ_F32(inst);
+        return V_RSQ_F32(inst, false);
     case Opcode::V_SQRT_F32:
         return V_SQRT_F32(inst);
     case Opcode::V_SIN_F32:
@@ -414,9 +415,9 @@ void Translator::EmitVectorAlu(const GcnInst& inst) {
 
         // VOP3a
     case Opcode::V_MAD_LEGACY_F32:
-        return V_MAD_F32(inst);
+        return V_MAD_F32(inst, true);
     case Opcode::V_MAD_F32:
-        return V_MAD_F32(inst);
+        return V_MAD_F32(inst, false);
     case Opcode::V_MAD_I32_I24:
         return V_MAD_I32_I24(inst);
     case Opcode::V_MAD_U32_U24:
@@ -724,11 +725,17 @@ void Translator::V_BFM_B32(const GcnInst& inst) {
     SetDst(inst.dst[0], ir.ShiftLeftLogical(ones, src1));
 }
 
-void Translator::V_MAC_F32(const GcnInst& inst) {
+void Translator::V_MAC_F32(const GcnInst& inst, bool is_legacy) {
     const auto src0 = GetSrc<IR::F32>(inst.src[0]);
     const auto src1 = GetSrc<IR::F32>(inst.src[1]);
     const auto dst0 = GetSrc<IR::F32>(inst.dst[0]);
-    SetDst(inst.dst[0], ir.FPAdd(ir.FPMul(src0, src1), dst0));
+    IR::F32 prod = ir.FPMul(src0, src1);
+    if (is_legacy) {
+        const IR::F32 zero{ir.Imm32(0.0f)};
+        const IR::U1 either_zero{ir.LogicalOr(ir.FPEqual(src0, zero), ir.FPEqual(src1, zero))};
+        prod = IR::F32{ir.Select(either_zero, zero, prod)};
+    }
+    SetDst(inst.dst[0], ir.FPAdd(prod, dst0));
 }
 
 void Translator::V_MADMK_F32(const GcnInst& inst) {
@@ -1032,14 +1039,32 @@ void Translator::V_EXP_F32(const GcnInst& inst) {
     SetDst(inst.dst[0], ir.FPExp2(src0));
 }
 
-void Translator::V_LOG_F32(const GcnInst& inst) {
+void Translator::V_LOG_F32(const GcnInst& inst, bool clamp) {
     const IR::F32 src0{GetSrc<IR::F32>(inst.src[0])};
-    SetDst(inst.dst[0], ir.FPLog2(src0));
+    IR::F32 res = ir.FPLog2(src0);
+    if (clamp) {
+        const IR::F32 pos_inf{ir.Imm32(std::numeric_limits<float>::infinity())};
+        const IR::F32 neg_inf{ir.Imm32(-std::numeric_limits<float>::infinity())};
+        res = IR::F32{ir.Select(ir.FPEqual(res, pos_inf),
+                                ir.Imm32(std::numeric_limits<float>::max()), res)};
+        res = IR::F32{ir.Select(ir.FPEqual(res, neg_inf),
+                                ir.Imm32(std::numeric_limits<float>::lowest()), res)};
+    }
+    SetDst(inst.dst[0], res);
 }
 
-void Translator::V_RCP_F32(const GcnInst& inst) {
+void Translator::V_RCP_F32(const GcnInst& inst, bool clamp) {
     const IR::F32 src0{GetSrc<IR::F32>(inst.src[0])};
-    SetDst(inst.dst[0], ir.FPRecip(src0));
+    IR::F32 res = ir.FPRecip(src0);
+    if (clamp) {
+        const IR::F32 pos_inf{ir.Imm32(std::numeric_limits<float>::infinity())};
+        const IR::F32 neg_inf{ir.Imm32(-std::numeric_limits<float>::infinity())};
+        res = IR::F32{ir.Select(ir.FPEqual(res, pos_inf),
+                                ir.Imm32(std::numeric_limits<float>::max()), res)};
+        res = IR::F32{ir.Select(ir.FPEqual(res, neg_inf),
+                                ir.Imm32(std::numeric_limits<float>::lowest()), res)};
+    }
+    SetDst(inst.dst[0], res);
 }
 
 void Translator::V_RCP_LEGACY_F32(const GcnInst& inst) {
@@ -1061,9 +1086,18 @@ void Translator::V_RCP_F64(const GcnInst& inst) {
     SetDst64(inst.dst[0], ir.FPRecip(src0));
 }
 
-void Translator::V_RSQ_F32(const GcnInst& inst) {
+void Translator::V_RSQ_F32(const GcnInst& inst, bool clamp) {
     const IR::F32 src0{GetSrc<IR::F32>(inst.src[0])};
-    SetDst(inst.dst[0], ir.FPRecipSqrt(src0));
+    IR::F32 res = ir.FPRecipSqrt(src0);
+    if (clamp) {
+        const IR::F32 pos_inf{ir.Imm32(std::numeric_limits<float>::infinity())};
+        const IR::F32 neg_inf{ir.Imm32(-std::numeric_limits<float>::infinity())};
+        res = IR::F32{ir.Select(ir.FPEqual(res, pos_inf),
+                                ir.Imm32(std::numeric_limits<float>::max()), res)};
+        res = IR::F32{ir.Select(ir.FPEqual(res, neg_inf),
+                                ir.Imm32(std::numeric_limits<float>::lowest()), res)};
+    }
+    SetDst(inst.dst[0], res);
 }
 
 void Translator::V_SQRT_F32(const GcnInst& inst) {
@@ -1337,11 +1371,17 @@ void Translator::V_CMP_CLASS_F32(const GcnInst& inst) {
 
 // VOP3a
 
-void Translator::V_MAD_F32(const GcnInst& inst) {
+void Translator::V_MAD_F32(const GcnInst& inst, bool is_legacy) {
     const IR::F32 src0{GetSrc<IR::F32>(inst.src[0])};
     const IR::F32 src1{GetSrc<IR::F32>(inst.src[1])};
     const IR::F32 src2{GetSrc<IR::F32>(inst.src[2])};
-    SetDst(inst.dst[0], ir.FPAdd(ir.FPMul(src0, src1), src2));
+    IR::F32 prod = ir.FPMul(src0, src1);
+    if (is_legacy) {
+        const IR::F32 zero{ir.Imm32(0.0f)};
+        const IR::U1 either_zero{ir.LogicalOr(ir.FPEqual(src0, zero), ir.FPEqual(src1, zero))};
+        prod = IR::F32{ir.Select(either_zero, zero, prod)};
+    }
+    SetDst(inst.dst[0], ir.FPAdd(prod, src2));
 }
 
 void Translator::V_MAD_I32_I24(const GcnInst& inst, bool is_signed) {

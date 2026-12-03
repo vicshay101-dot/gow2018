@@ -285,8 +285,15 @@ ImageInfo::ImageInfo(const AmdGpu::Image& image, const Shader::ImageResource& de
     num_bits = NumBitsPerBlock(image.GetDataFmt());
     bank_swizzle = image.GetBankSwizzle();
 
+    const bool corrupt_upper_sharp =
+        resources.layers > MaxGuestImageLayers &&
+        pitch > std::max(size.width * 2, size.width + 256u);
+
     guest_address = image.Address();
     ClampGuestImageSize(size, resources.layers, pitch, num_bits, props.is_volume);
+    if (corrupt_upper_sharp) {
+        resources.levels = 1u;
+    }
 
     alt_tile = Libraries::Kernel::sceKernelIsNeoMode() && image.alt_tile_mode;
     UpdateSize();

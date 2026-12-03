@@ -1350,14 +1350,24 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_fmt) {
                 scheduler.CurrentTick() - image_resolved.tick_accessed_last <=
                     NumFramesBeforeRemoval;
             if (in_use) {
-                LOG_WARNING(Render_Vulkan, "Image overlap resolve failed (image in use, kept)");
-                created.reason = "fewer resources, kept";
+                const bool reuse_live_clamped =
+                    GOW3_VIEW_CLAMP &&
+                    (True(image_resolved.flags & ImageFlagBits::GpuModified) ||
+                     image_resolved.binding.is_target) &&
+                    image_resolved.info.size.width == info.size.width &&
+                    image_resolved.info.size.height == info.size.height &&
+                    IsVulkanFormatCompatible(image_resolved.info.pixel_format, info.pixel_format);
+                if (!reuse_live_clamped) {
+                    LOG_WARNING(Render_Vulkan, "Image overlap resolve failed (image in use, kept)");
+                    created.reason = "fewer resources, kept";
+                    image_id = {};
+                }
             } else {
                 FreeImage(image_id);
                 LOG_WARNING(Render_Vulkan, "Image overlap resolve failed");
                 created.reason = "fewer resources";
+                image_id = {};
             }
-            image_id = {};
         }
     }
     // Create and register a new image
