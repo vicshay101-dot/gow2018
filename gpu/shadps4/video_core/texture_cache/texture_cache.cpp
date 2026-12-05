@@ -101,7 +101,7 @@ TextureCache::~TextureCache() {
         RetireReadbacks();
     }
     std::scoped_lock lock{mutex};
-    DrainPendingFrees();
+    DrainPendingFrees(true);
 }
 
 template <bool track>
@@ -2302,26 +2302,48 @@ void TextureCache::DeleteImage(ImageId image_id) {
 
     const u64 queued_uid = image.image_uid;
     const u64 queued_tick = scheduler.CurrentTick();
+    const u64 queued_gc_tick = gc_tick;
     // Reclaim image and any image views it references on the GPU thread under `mutex`.
-    scheduler.DeferOperation([this, image_id, queued_uid, queued_tick] {
+    scheduler.DeferOperation([this, image_id, queued_uid, queued_tick, queued_gc_tick] {
         std::scoped_lock lk{pending_free_mutex};
-        pending_free_images.push_back(PendingFreeImage{image_id, queued_uid, queued_tick});
+        pending_free_images.push_back(
+            PendingFreeImage{image_id, queued_uid, queued_tick, queued_gc_tick});
+        const u64 ripe = queued_gc_tick + kPendingFreeDelayTicks;
+        if (ripe < pending_ripe_gc_tick.load(std::memory_order_relaxed)) {
+            pending_ripe_gc_tick.store(ripe, std::memory_order_relaxed);
+        }
         has_pending_frees.store(true, std::memory_order_release);
     });
 }
 
-void TextureCache::DrainPendingFrees() {
+void TextureCache::DrainPendingFrees(bool force) {
     if (!has_pending_frees.load(std::memory_order_acquire)) {
+        return;
+    }
+    // gow3: nothing queued is ripe yet; the common case, as FindImage calls this per binding.
+    if (!force && gc_tick < pending_ripe_gc_tick.load(std::memory_order_relaxed)) {
         return;
     }
     std::vector<PendingFreeImage> to_free;
     {
         std::scoped_lock lk{pending_free_mutex};
-        has_pending_frees.store(false, std::memory_order_relaxed);
-        if (pending_free_images.empty()) {
+        std::vector<PendingFreeImage> keep;
+        u64 next_ripe = ~0ULL;
+        for (const PendingFreeImage& pending : pending_free_images) {
+            const u64 ripe = pending.queued_gc_tick + kPendingFreeDelayTicks;
+            if (force || gc_tick >= ripe) {
+                to_free.push_back(pending);
+            } else {
+                keep.push_back(pending);
+                next_ripe = std::min(next_ripe, ripe);
+            }
+        }
+        pending_free_images.swap(keep);
+        pending_ripe_gc_tick.store(next_ripe, std::memory_order_relaxed);
+        has_pending_frees.store(!pending_free_images.empty(), std::memory_order_relaxed);
+        if (to_free.empty()) {
             return;
         }
-        to_free.swap(pending_free_images);
     }
     for (PendingFreeImage pending : to_free) {
         // IsLiveImage drops entries whose slot was already erased, or recycled by a newer image

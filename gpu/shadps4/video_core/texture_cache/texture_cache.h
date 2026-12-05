@@ -470,7 +470,9 @@ private:
     void DeleteImage(ImageId image_id);
 
     /// Drains deferred image/view erasures queued by DeleteImage; caller must hold `mutex`.
-    void DrainPendingFrees();
+    /// Entries only ripen kPendingFreeDelayTicks GC ticks after DeleteImage (see below);
+    /// `force` frees everything (teardown).
+    void DrainPendingFrees(bool force = false);
 
     /// Touch the image in the LRU cache.
     void TouchImage(const Image& image);
@@ -648,9 +650,20 @@ private:
         ImageId image_id{};
         u64 image_uid{};
         u64 queued_tick{};
+        /// gc_tick when DeleteImage ran. gc_tick only advances at the end of Rasterizer::OnSubmit,
+        /// after DrainDrawPipe(), so once it moved past this value no draw that could have
+        /// resolved this id before the image was unregistered is still being recorded.
+        u64 queued_gc_tick{};
     };
+    /// Ticks an unregistered image stays allocated before its slot is erased. DeleteImage also
+    /// runs on guest threads (UnmapMemory) while the draw thread sits between the two passes of
+    /// Rasterizer::BindTextures holding ids it already resolved; erasing right away (the next
+    /// FindImage anywhere drains) left those ids dangling.
+    static constexpr u64 kPendingFreeDelayTicks = 2;
     std::vector<PendingFreeImage> pending_free_images;
     std::atomic<bool> has_pending_frees{false};
+    /// Earliest gc_tick at which some queued entry ripens (~0 when the queue is empty).
+    std::atomic<u64> pending_ripe_gc_tick{~0ULL};
     void RegisterMeta(VAddr address, MetaDataInfo info);
     void UnregisterMeta(VAddr address, u64 owner_uid);
     tsl::robin_map<VAddr, MetaDataInfo> surface_metas;
