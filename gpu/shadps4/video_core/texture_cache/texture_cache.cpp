@@ -1485,18 +1485,28 @@ ImageView& TextureCache::FindTexture(ImageId image_id, const ImageDesc& desc, Vi
         PublishAliasWrite(image_id);
     }
     if (memo && !Gow3Toggle::Disabled(Gow3Toggle::TextureViewMemo)) {
-        if (memo->image_id == image_id && image.backing && memo->backing == image.backing &&
-            memo->view_id && ((image.backing->num_samples > 1) == (image.info.num_samples > 1)) &&
-            slot_image_views[memo->view_id].info == desc.view_info) {
-            return slot_image_views[memo->view_id];
+        ImageViewId memo_view_id{};
+        bool memo_hit = false;
+        {
+            // gow3: the memo hit reads the SlotVector, so it runs under the same lock
+            // Image::FindView takes (TextureCache::mutex -> image_views_mutex).
+            std::scoped_lock view_lock{image_views_mutex};
+            if (memo->image_id == image_id && image.backing && memo->backing == image.backing &&
+                memo->view_id && slot_image_views.is_allocated(memo->view_id) &&
+                ((image.backing->num_samples > 1) == (image.info.num_samples > 1)) &&
+                slot_image_views[memo->view_id].info == desc.view_info) {
+                memo_hit = true;
+                memo_view_id = memo->view_id;
+            }
         }
-        ImageView& view = image.FindView(desc.view_info);
-        const auto& ids = image.backing->image_view_ids;
-        const u32 last = image.backing->last_view;
+        if (memo_hit) {
+            return slot_image_views[memo_view_id];
+        }
+        ImageViewId view_id{};
+        ImageView& view = image.FindView(desc.view_info, true, &view_id);
         memo->image_id = image_id;
         memo->backing = image.backing;
-        memo->view_id = last < ids.size() && &slot_image_views[ids[last]] == &view ? ids[last]
-                                                                                    : ids.back();
+        memo->view_id = view_id;
         return view;
     }
     return image.FindView(desc.view_info);
@@ -2252,10 +2262,12 @@ void TextureCache::DeleteImage(ImageId image_id) {
         }
     }
 
+    const u64 queued_uid = image.image_uid;
+    const u64 queued_tick = scheduler.CurrentTick();
     // Reclaim image and any image views it references on the GPU thread under `mutex`.
-    scheduler.DeferOperation([this, image_id] {
+    scheduler.DeferOperation([this, image_id, queued_uid, queued_tick] {
         std::scoped_lock lk{pending_free_mutex};
-        pending_free_images.push_back(image_id);
+        pending_free_images.push_back(PendingFreeImage{image_id, queued_uid, queued_tick});
         has_pending_frees.store(true, std::memory_order_release);
     });
 }
@@ -2264,7 +2276,7 @@ void TextureCache::DrainPendingFrees() {
     if (!has_pending_frees.load(std::memory_order_acquire)) {
         return;
     }
-    std::vector<ImageId> to_free;
+    std::vector<PendingFreeImage> to_free;
     {
         std::scoped_lock lk{pending_free_mutex};
         has_pending_frees.store(false, std::memory_order_relaxed);
@@ -2273,14 +2285,17 @@ void TextureCache::DrainPendingFrees() {
         }
         to_free.swap(pending_free_images);
     }
-    for (const ImageId image_id : to_free) {
-        if (!slot_images.is_allocated(image_id)) {
+    for (PendingFreeImage pending : to_free) {
+        // IsLiveImage drops entries whose slot was already erased, or recycled by a newer image
+        // (the queued free belongs to the old uid, not to the replacement).
+        if (!IsLiveImage(pending.image_id, pending.image_uid)) {
             continue;
         }
-        Image& image = slot_images[image_id];
+        Image& image = slot_images[pending.image_id];
         // gow3: under image_views_mutex, the same lock Image::FindView takes. The draw recording
-        // thread creates views while this runs on the GPU command thread (or on a guest thread
-        // presenting a flip), and an unsynchronized insert corrupted SlotVector's stored_bitset.
+        // thread creates views while the GPU command thread (or a guest thread presenting a flip)
+        // erases them; an unsynchronized insert corrupted SlotVector's stored_bitset. The queued
+        // tick keeps the erasure at a distance from the draws that may still resolve this image.
         std::scoped_lock view_lock{image_views_mutex};
         for (auto& backing : image.backing_images) {
             for (const ImageViewId image_view_id : backing.image_view_ids) {
@@ -2289,7 +2304,7 @@ void TextureCache::DrainPendingFrees() {
                 }
             }
         }
-        slot_images.erase(image_id);
+        slot_images.erase(pending.image_id);
     }
 }
 

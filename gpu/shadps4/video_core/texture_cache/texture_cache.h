@@ -641,7 +641,15 @@ private:
     std::mutex samplers_mutex;
     std::mutex download_images_mutex;
     std::mutex pending_free_mutex;
-    std::vector<ImageId> pending_free_images;
+    /// gow3: an image erased by DrainPendingFrees; carries the id, its uid and the tick it was
+    /// queued at, so a recycled slot is not freed twice and the erasure keeps its distance from
+    /// the draws that may still resolve this id.
+    struct PendingFreeImage {
+        ImageId image_id{};
+        u64 image_uid{};
+        u64 queued_tick{};
+    };
+    std::vector<PendingFreeImage> pending_free_images;
     std::atomic<bool> has_pending_frees{false};
     void RegisterMeta(VAddr address, MetaDataInfo info);
     void UnregisterMeta(VAddr address, u64 owner_uid);
