@@ -1485,22 +1485,20 @@ ImageView& TextureCache::FindTexture(ImageId image_id, const ImageDesc& desc, Vi
         PublishAliasWrite(image_id);
     }
     if (memo && !Gow3Toggle::Disabled(Gow3Toggle::TextureViewMemo)) {
-        ImageViewId memo_view_id{};
-        bool memo_hit = false;
         {
-            // gow3: the memo hit reads the SlotVector, so it runs under the same lock
-            // Image::FindView takes (TextureCache::mutex -> image_views_mutex).
+            // gow3: the memo hit must read AND return the view reference while still holding
+            // the lock. The previous version released image_views_mutex after the validity
+            // check and only then did `slot_image_views[memo_view_id]` outside any lock: if
+            // DrainPendingFrees erased that exact slot in the gap between the two, this read
+            // raced its erase (a classic check-then-use bug, distinct from the insert/erase
+            // race 4712871a/78391cb8 closed). Keep the lock held across the return instead.
             std::scoped_lock view_lock{image_views_mutex};
             if (memo->image_id == image_id && image.backing && memo->backing == image.backing &&
                 memo->view_id && slot_image_views.is_allocated(memo->view_id) &&
                 ((image.backing->num_samples > 1) == (image.info.num_samples > 1)) &&
                 slot_image_views[memo->view_id].info == desc.view_info) {
-                memo_hit = true;
-                memo_view_id = memo->view_id;
+                return slot_image_views[memo->view_id];
             }
-        }
-        if (memo_hit) {
-            return slot_image_views[memo_view_id];
         }
         ImageViewId view_id{};
         ImageView& view = image.FindView(desc.view_info, true, &view_id);

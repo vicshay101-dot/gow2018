@@ -793,25 +793,40 @@ void Runtime::SetBackingSamples(VideoCore::Image* image, u32 num_samples, bool c
     }
     ASSERT_MSG(!image->info.props.is_depth, "Swapping samples is only valid for color images");
     VideoCore::Image::BackingImage* new_backing;
-    auto it = std::ranges::find(backing_images, num_samples,
-                                &VideoCore::Image::BackingImage::num_samples);
-    if (it == backing_images.end()) {
-        auto new_image_ci = backing->image.image_ci;
-        new_image_ci.samples = LiverpoolToVK::NumSamples(num_samples, image->supported_samples);
+    {
+        // gow3: backing_images (image->backing_images, a std::deque) is also iterated by
+        // TextureCache::DrainPendingFrees on the GPU/flip thread under image_views_mutex
+        // (reading backing.image_view_ids for every BackingImage). This function used to
+        // grow/search that same deque here with no lock at all ("outside the lock" relative
+        // to Image::FindView's mutex, on the assumption that BeforeImageAccess() was enough
+        // synchronization); a concurrent emplace_back here while DrainPendingFrees iterates
+        // corrupts the deque's internal block map, which then aborts at a later, unrelated
+        // allocation (observed as SIGABRT growing BackingImage::image_view_infos). Take the
+        // same mutex Image::FindView/DrainPendingFrees use for the search+insert only; the
+        // slower Vulkan work below (EndRendering, barriers) stays unlocked.
+        std::scoped_lock lock{*image->image_views_mutex};
+        auto it = std::ranges::find(backing_images, num_samples,
+                                    &VideoCore::Image::BackingImage::num_samples);
+        if (it == backing_images.end()) {
+            auto new_image_ci = backing->image.image_ci;
+            new_image_ci.samples =
+                LiverpoolToVK::NumSamples(num_samples, image->supported_samples);
 
-        new_backing = &backing_images.emplace_back();
-        new_backing->num_samples = num_samples;
-        new_backing->image = VideoCore::UniqueImage{instance.GetDevice(), instance.GetAllocator()};
-        new_backing->image.Create(new_image_ci);
+            new_backing = &backing_images.emplace_back();
+            new_backing->num_samples = num_samples;
+            new_backing->image =
+                VideoCore::UniqueImage{instance.GetDevice(), instance.GetAllocator()};
+            new_backing->image.Create(new_image_ci);
 
-        Vulkan::SetObjectName(instance.GetDevice(), new_backing->image.image,
-                              "Image {}x{}x{} {} {} {:#x}:{:#x} L:{} M:{} S:{} (backing)",
-                              info.size.width, info.size.height, info.size.depth,
-                              AmdGpu::NameOf(info.tile_mode), vk::to_string(info.pixel_format),
-                              info.guest_address, info.guest_size, info.resources.layers,
-                              info.resources.levels, num_samples);
-    } else {
-        new_backing = std::addressof(*it);
+            Vulkan::SetObjectName(instance.GetDevice(), new_backing->image.image,
+                                  "Image {}x{}x{} {} {} {:#x}:{:#x} L:{} M:{} S:{} (backing)",
+                                  info.size.width, info.size.height, info.size.depth,
+                                  AmdGpu::NameOf(info.tile_mode), vk::to_string(info.pixel_format),
+                                  info.guest_address, info.guest_size, info.resources.layers,
+                                  info.resources.levels, num_samples);
+        } else {
+            new_backing = std::addressof(*it);
+        }
     }
 
     if (copy_backing) {
