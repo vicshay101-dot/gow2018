@@ -12,6 +12,7 @@
 #include "gow3_toggles.h"
 #include "video_core/renderer_vulkan/vk_frame_capture.h"
 #include "common/debug.h"
+#include "common/scope_exit.h"
 #include "core/debug_state.h"
 #include "core/emulator_settings.h"
 #include "core/memory.h"
@@ -1238,6 +1239,10 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const PreparedDraw* pre
 
 void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw* used_prepared,
                             bool is_indexed, u32 index_offset, const DrawPredication& pred) {
+    // gow3: this whole function sits between resolving render-target ids (PrepareRenderState)
+    // and their last use in the recorded commands; keep slot erasures deferred for its length.
+    texture_cache.BeginBinding();
+    SCOPE_EXIT { texture_cache.EndBinding(); };
     last_compute_hash = 0;
     if (DrawPipe::OnStageB()) {
         FrameCapture::Poll();
@@ -1955,6 +1960,13 @@ void Rasterizer::JoinBindHelper(void* context) {
 }
 
 bool Rasterizer::BindResources(const Pipeline* pipeline) {
+    // gow3: render targets are resolved in PrepareRenderState and used until the commands are
+    // recorded; texture ids are resolved in the first half of this function and used in the
+    // second. A free landing in either window (GC eviction, unmap) used to erase the slot and
+    // release the memory under our feet (scudo abort in Image::FindView). While we bind,
+    // DrainPendingFrees only defers its erasures.
+    texture_cache.BeginBinding();
+    SCOPE_EXIT { texture_cache.EndBinding(); };
     if (IsComputeImageCopy(pipeline) || IsComputeMetaClear(pipeline) ||
         IsComputeImageClear(pipeline)) {
         return false;
@@ -3352,6 +3364,10 @@ bool Rasterizer::BindTexturesFromSet(const Shader::Info& stage, const PreparedSt
 }
 
 RenderState Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
+    // gow3: BeginRenderingFull dereferences the render-target ids (cb_descs/db_desc) resolved
+    // by PrepareRenderState; keep slot erasures deferred while it runs.
+    texture_cache.BeginBinding();
+    SCOPE_EXIT { texture_cache.EndBinding(); };
     // gow3: RenderStateMemo (see BeginMemo).
     const bool memo_on = !Gow3Toggle::Disabled(Gow3Toggle::RenderStateMemo) && !FrameCapture::Active();
     if (Gow3Stats::enabled && ((begin_memo_hits + begin_memo_misses) & 0x3FFFF) == 0x3FFFF) {

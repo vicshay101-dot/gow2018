@@ -111,6 +111,20 @@ public:
         slot_images[image_id].tick_accessed_last = scheduler.CurrentTick();
     }
 
+    /// gow3 (#UAF): BindResources and BeginRendering resolve ImageIds in one pass and use them
+    /// in another, with no lock in between. A free that lands in that window (GC eviction after
+    /// "memory pressure: N images evicted", unmap, invalidation) used to erase the slot and
+    /// release the memory under the binder's feet: the second pass then read freed Image
+    /// memory (scudo abort in Image::FindView with heap garbage in the registers). While a
+    /// binding is in flight, DrainPendingFrees defers its erasures; the next drain after the
+    /// last binding ends erases them.
+    void BeginBinding() noexcept {
+        binding_depth.fetch_add(1, std::memory_order_acq_rel);
+    }
+    void EndBinding() noexcept {
+        binding_depth.fetch_sub(1, std::memory_order_acq_rel);
+    }
+
     TileManager& GetTileManager() noexcept {
         return tile_manager;
     }
@@ -664,6 +678,9 @@ private:
     std::atomic<bool> has_pending_frees{false};
     /// Earliest gc_tick at which some queued entry ripens (~0 when the queue is empty).
     std::atomic<u64> pending_ripe_gc_tick{~0ULL};
+    /// gow3: count of bindings currently between BeginBinding/EndBinding (BindResources,
+    /// BeginRendering); nonzero blocks slot erasures in DrainPendingFrees.
+    std::atomic<u32> binding_depth{0};
     void RegisterMeta(VAddr address, MetaDataInfo info);
     void UnregisterMeta(VAddr address, u64 owner_uid);
     tsl::robin_map<VAddr, MetaDataInfo> surface_metas;

@@ -2324,6 +2324,12 @@ void TextureCache::DrainPendingFrees(bool force) {
     if (!force && gc_tick < pending_ripe_gc_tick.load(std::memory_order_relaxed)) {
         return;
     }
+    // gow3: a binding may hold ids resolved in its first pass; erasing those slots now would
+    // free memory the second pass is about to touch. Defer; has_pending_frees stays set, so the
+    // next drain after the last binding ends erases everything.
+    if (!force && binding_depth.load(std::memory_order_acquire) != 0) {
+        return;
+    }
     std::vector<PendingFreeImage> to_free;
     {
         std::scoped_lock lk{pending_free_mutex};
