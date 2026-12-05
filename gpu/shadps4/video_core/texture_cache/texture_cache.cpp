@@ -929,6 +929,29 @@ std::tuple<ImageId, int, int> TextureCache::ResolveOverlap(const ImageInfo& imag
             return {merged_image_id, -1, -1};
         }
 
+        // gow3: a clamped (corrupt) volume request over a smaller volume at the same address.
+        // The decal atlas (marks/blood, 544x32x3840 with a corrupt pitch of 15799) clamps to
+        // 544x32x2048, while a 544x32x32 volume lives at that address. Answering the request
+        // from those 32 slices squeezes every decal of the game into them, so old decals bleed
+        // into other scenes and even the main menu. The clamped request is a real atlas here,
+        // so grow the image to its (clamped) depth: ExpandImage copies the slices both sides
+        // hold and RefreshImage refills the rest from guest memory; from then on the expanded
+        // image is an exact match and this runs once. Descriptors that were not clamped
+        // (Forest's 544x32x1024 over a 32-slice volume the game only partly fills) keep the
+        // subset reuse below.
+        if (GOW3_VIEW_CLAMP && image_info.props.corrupt_descriptor &&
+            image_info.type == AmdGpu::ImageType::Color3D &&
+            cache_image.info.type == AmdGpu::ImageType::Color3D &&
+            image_info.pixel_format == cache_image.info.pixel_format &&
+            image_info.size.width == cache_image.info.size.width &&
+            image_info.size.height == cache_image.info.size.height &&
+            image_info.pitch == cache_image.info.pitch &&
+            image_info.tile_mode == cache_image.info.tile_mode &&
+            image_info.size.depth > cache_image.info.size.depth &&
+            cache_image.info.resources.levels <= image_info.resources.levels) {
+            return {ExpandImage(image_info, cache_image_id), -1, -1};
+        }
+
         // gow3: the request describes the same memory with a bigger extent but the same
         // resources. God of War does this in Forest, where a 544x32x32 volume is cached and a
         // 544x32x1024 descriptor then points at the same address (the depth field of those 3D
