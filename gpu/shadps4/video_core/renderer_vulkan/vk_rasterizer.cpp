@@ -140,6 +140,34 @@ bool IsValidTextureSharp(const AmdGpu::Image& tsharp, Core::MemoryManager* memor
     if (tile_mode_raw > 26u) {
         return false;
     }
+    // gow3: bindless descriptors are read as 8 dwords, so a slot can alias unrelated data. A
+    // surface pitch is always row-aligned; a pitch far beyond twice the width is misread data,
+    // not a surface. God of War's decal-atlas slot flips between 544x32x3840 and 1x1x836 with
+    // the same impossible unaligned pitch of 15799. Serving such a descriptor aliases whatever
+    // image lives at the (also misread) address -- that is what painted stale decals in scenes
+    // and in the main menu. Reject the slot so bindless arrays fall back like any other
+    // unfilled slot, and the regular path skips the binding as it does for zeroed T#s.
+    // GOW3_REJECT_GARBAGE_PITCH=0 restores binding them. The threshold matches the corrupt
+    // pitch detector in image_info.cpp; legitimate tiled alignments (640->768, 320->384,
+    // 80->128) stay under it.
+    static const bool reject_garbage_pitch = [] {
+        const char* env = std::getenv("GOW3_REJECT_GARBAGE_PITCH");
+        return !env || env[0] != '0';
+    }();
+    if (reject_garbage_pitch) {
+        const u32 width = tsharp.width + 1;
+        const u32 pitch = tsharp.Pitch();
+        if (pitch > std::max(width * 2, width + 256u)) {
+            static std::atomic<u32> garbage_warned{0};
+            if (garbage_warned.fetch_add(1, std::memory_order_relaxed) < 16) {
+                LOG_WARNING(Render_Vulkan,
+                            "Rejecting garbage-pitch T# address={:#x}, {}x{}x{} pitch={} "
+                            "(pitch exceeds 2x width)",
+                            tsharp.Address(), width, tsharp.height + 1, tsharp.depth + 1, pitch);
+            }
+            return false;
+        }
+    }
     const auto array_mode = AmdGpu::GetArrayMode(tsharp.GetTileMode());
     if (AmdGpu::IsMacroTiled(array_mode) && AmdGpu::IsBlockCoded(data_fmt)) {
         return false;

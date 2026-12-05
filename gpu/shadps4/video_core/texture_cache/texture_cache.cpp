@@ -907,6 +907,23 @@ std::tuple<ImageId, int, int> TextureCache::ResolveOverlap(const ImageInfo& imag
         // Size and resources are less than or equal, use image view.
         if (image_info.pixel_format != cache_image.info.pixel_format ||
             image_info.guest_size <= cache_image.info.guest_size || pow2_padding_only) {
+            // gow3 diagnostic: this path is silent by default, but it is also where a corrupt
+            // descriptor (clamped depth/pitch) quietly aliases the image living at the same
+            // address. Count and describe those cases so a later log can tell an intended
+            // subresource view from a stale-descriptor leak.
+            if (GOW3_VIEW_CLAMP && image_info.props.corrupt_descriptor) {
+                static std::atomic<u32> corrupt_view_aliases{0};
+                if (corrupt_view_aliases.fetch_add(1, std::memory_order_relaxed) < 16) {
+                    LOG_WARNING(Render_Vulkan,
+                                "Corrupt descriptor {}x{}x{} pitch {} served by cached image "
+                                "{}x{}x{} pitch {} at {:#x} (view alias)",
+                                image_info.size.width, image_info.size.height,
+                                image_info.size.depth, image_info.pitch,
+                                cache_image.info.size.width, cache_image.info.size.height,
+                                cache_image.info.size.depth, cache_image.info.pitch,
+                                image_info.guest_address);
+                }
+            }
             auto result_id = merged_image_id ? merged_image_id : cache_image_id;
             const auto& result_image = slot_images[result_id];
             const bool is_compatible =
