@@ -752,7 +752,8 @@ ImageId TextureCache::ResolveDepthOverlap(const ImageInfo& requested_info, Bindi
         auto new_info = requested_info;
         new_info.resources = std::max(requested_info.resources, cache_image.info.resources);
         new_info.UpdateSize();
-        const auto new_image_id = slot_images.insert(instance, runtime, slot_image_views, new_info);
+        const auto new_image_id =
+            slot_images.insert(instance, runtime, slot_image_views, image_views_mutex, new_info);
         RegisterImage(new_image_id);
 
         // SlotVector::insert may grow its contiguous storage and invalidate cache_image.
@@ -1131,7 +1132,8 @@ std::tuple<ImageId, int, int> TextureCache::ResolveOverlap(const ImageInfo& imag
 }
 
 ImageId TextureCache::ExpandImage(const ImageInfo& info, ImageId image_id) {
-    const auto new_image_id = slot_images.insert(instance, runtime, slot_image_views, info);
+    const auto new_image_id =
+        slot_images.insert(instance, runtime, slot_image_views, image_views_mutex, info);
     RegisterImage(new_image_id);
 
     auto& src_image = slot_images[image_id];
@@ -1374,7 +1376,7 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_fmt) {
     }
     // Create and register a new image
     if (!image_id) {
-        image_id = slot_images.insert(instance, runtime, slot_image_views, info);
+        image_id = slot_images.insert(instance, runtime, slot_image_views, image_views_mutex, info);
         RegisterImage(image_id);
         if (diag) {
             ++images_created;
@@ -1608,7 +1610,8 @@ ImageView& TextureCache::FindDepthTarget(ImageId image_id, const ImageDesc& desc
             info.guest_address = desc.info.stencil_addr;
             info.guest_size = desc.info.stencil_size;
             info.size = desc.info.size;
-            stencil_id = slot_images.insert(instance, runtime, slot_image_views, info);
+            stencil_id =
+                slot_images.insert(instance, runtime, slot_image_views, image_views_mutex, info);
             RegisterImage(stencil_id);
         }
         Image& stencil_image = slot_images[stencil_id];
@@ -2275,6 +2278,10 @@ void TextureCache::DrainPendingFrees() {
             continue;
         }
         Image& image = slot_images[image_id];
+        // gow3: under image_views_mutex, the same lock Image::FindView takes. The draw recording
+        // thread creates views while this runs on the GPU command thread (or on a guest thread
+        // presenting a flip), and an unsynchronized insert corrupted SlotVector's stored_bitset.
+        std::scoped_lock view_lock{image_views_mutex};
         for (auto& backing : image.backing_images) {
             for (const ImageViewId image_view_id : backing.image_view_ids) {
                 if (slot_image_views.is_allocated(image_view_id)) {

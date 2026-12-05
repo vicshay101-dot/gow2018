@@ -11,6 +11,7 @@
 #include "video_core/texture_cache/image_view.h"
 
 #include <deque>
+#include <mutex>
 #include <optional>
 #include <boost/container/small_vector.hpp>
 #include <boost/container/static_vector.hpp>
@@ -87,7 +88,8 @@ public:
 
 struct Image {
     explicit Image(const Vulkan::Instance& instance, Vulkan::Runtime& runtime,
-                   Common::SlotVector<ImageView>& slot_image_views, const ImageInfo& info);
+                   Common::SlotVector<ImageView>& slot_image_views, std::mutex& image_views_mutex,
+                   const ImageInfo& info);
     ~Image();
 
     Image(const Image&) = delete;
@@ -177,6 +179,11 @@ public:
     ImageInfo info;
     Vulkan::Runtime* runtime;
     Common::SlotVector<ImageView>* slot_image_views;
+    /// gow3: serializes FindView against itself and against the cache's view frees: view
+    /// creation runs on the draw recording thread, on the GPU command thread and on guest
+    /// threads presenting a flip, and the SlotVector and the per-backing view lists are not
+    /// thread safe (a racing insert corrupted the heap: abort in stored_bitset.resize).
+    std::mutex* image_views_mutex;
     vk::ImageAspectFlags aspect_mask = vk::ImageAspectFlagBits::eColor;
     vk::SampleCountFlags supported_samples = vk::SampleCountFlagBits::e1;
 

@@ -186,9 +186,11 @@ void UniqueImage::Create(const vk::ImageCreateInfo& image_ci) {
 }
 
 Image::Image(const Vulkan::Instance& instance, Vulkan::Runtime& runtime_,
-             Common::SlotVector<ImageView>& slot_image_views_, const ImageInfo& info_)
+             Common::SlotVector<ImageView>& slot_image_views_, std::mutex& image_views_mutex_,
+             const ImageInfo& info_)
     : guest_begin{info_.guest_address}, guest_end{info_.guest_address + info_.guest_size},
-      info{info_}, runtime{&runtime_}, slot_image_views{&slot_image_views_} {
+      info{info_}, runtime{&runtime_}, slot_image_views{&slot_image_views_},
+      image_views_mutex{&image_views_mutex_} {
     Gow3Stats::Timer timer{Gow3Stats::t_image_create};
     if (info.pixel_format == vk::Format::eUndefined) {
         return;
@@ -286,8 +288,14 @@ ImageView& Image::FindView(const ImageViewInfo& view_info, bool ensure_guest_sam
     auto bounded_view_info = view_info;
     ClampImageSubresourceRange(bounded_view_info.range, info.resources);
     if (ensure_guest_samples && backing->num_samples > 1 != info.num_samples > 1) {
+        // Outside the lock: the image access hook stops a running texture bind helper.
         runtime->SetBackingSamples(this, info.num_samples);
     }
+    // gow3: insert (here) and erase (TextureCache::DrainPendingFrees) run on different threads:
+    // the draw recording thread binds textures while the GPU command thread or a guest thread
+    // presenting a flip collects images. SlotVector's chunks list, stored_bitset and free_list
+    // were corrupted by that race, and the next growth aborted inside operator new.
+    std::scoped_lock lock{*image_views_mutex};
     const auto& view_infos = backing->image_view_infos;
     if (backing->last_view < view_infos.size() &&
         view_infos[backing->last_view] == bounded_view_info) {

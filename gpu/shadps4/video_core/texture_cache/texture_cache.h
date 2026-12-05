@@ -498,6 +498,9 @@ private:
     TileManager tile_manager;
     Common::SlotVector<Image> slot_images;
     Common::SlotVector<ImageView> slot_image_views;
+    /// gow3: guards slot_image_views mutation (Image::FindView, DrainPendingFrees). Always taken
+    /// after `mutex`, never before it: image insertion/freeing happens under `mutex`.
+    std::mutex image_views_mutex;
     tsl::robin_map<u64, Sampler> samplers;
     std::unordered_set<ImageId> download_images;
     u64 total_used_memory = 0;
