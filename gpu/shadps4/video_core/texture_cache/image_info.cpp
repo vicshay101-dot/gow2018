@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdio>
 #include <cstdlib>
 #include "common/assert.h"
 #include "common/logging/log.h"
@@ -420,11 +421,12 @@ void ImageInfo::UpdateSize() {
                 layout_total += mips_layout[mip].size;
             }
             if (layout_total != guest_size) {
-                LOG_INFO(Render_Vulkan,
-                         "IMG_TRACE layout mismatch {}x{}x{} layers={} levels={} block={}: "
-                         "mips_layout total={} guest_size={}",
-                         size.width, size.height, size.depth, resources.layers, resources.levels,
-                         static_cast<bool>(props.is_block), layout_total, guest_size);
+                std::fprintf(stderr,
+                             "IMG_TRACE layout mismatch %ux%ux%u layers=%u levels=%u block=%d: "
+                             "mips_layout total=%llu guest_size=%u\n",
+                             size.width, size.height, size.depth, resources.layers,
+                             resources.levels, props.is_block ? 1 : 0,
+                             static_cast<unsigned long long>(layout_total), guest_size);
             }
         }
     }

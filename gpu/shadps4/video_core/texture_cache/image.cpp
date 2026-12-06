@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <atomic>
+#include <cstdio>
 #include "gow3_toggles.h"
 #include <ranges>
 #include "common/assert.h"
@@ -303,6 +304,39 @@ ImageView& Image::FindViewLocked(const ImageViewInfo& view_info, ImageViewId* ou
     auto bounded_view_info = view_info;
     ClampImageSubresourceRange(bounded_view_info.range, info.resources);
     const auto& view_infos = backing->image_view_infos;
+    // gow3: sanity/dump para detectar corrupção de heap adjacente ao small_vector.
+    static std::atomic<u32> heap_dump_count{0};
+    if (!view_infos.empty() && static_cast<u64>(view_infos[0].type) > 15 &&
+        heap_dump_count.fetch_add(1, std::memory_order_relaxed) < 8) {
+        const u64* base = reinterpret_cast<const u64*>(view_infos.data());
+        std::fprintf(stderr,
+            "GOW3_HEAP_DUMP this=%p image_uid=%llu guest_address=%#llx size=%ux%ux%u "
+            "levels=%u layers=%u pixel_format=%u flags=%u alive_magic=%#x backing=%p "
+            "backing_images.size()=%zu view_infos.data()=%p view_infos.size()=%zu "
+            "view_infos.capacity()=%zu\n",
+            static_cast<const void*>(this), (unsigned long long)image_uid,
+            (unsigned long long)info.guest_address, info.size.width, info.size.height,
+            info.size.depth, info.resources.levels, info.resources.layers,
+            static_cast<u32>(info.pixel_format), static_cast<u32>(flags), alive_magic,
+            static_cast<const void*>(backing), backing_images.size(),
+            (const void*)view_infos.data(), view_infos.size(),
+            view_infos.capacity());
+        std::fprintf(stderr, "GOW3_HEAP_DUMP before:");
+        if (base != nullptr) {
+            for (int i = -16; i < 0; ++i) {
+                std::fprintf(stderr, " %#llx", (unsigned long long)base[i]);
+            }
+        }
+        std::fprintf(stderr, "\n");
+        std::fprintf(stderr, "GOW3_HEAP_DUMP at:");
+        if (base != nullptr) {
+            for (int i = 0; i < 8; ++i) {
+                std::fprintf(stderr, " %#llx", (unsigned long long)base[i]);
+            }
+        }
+        std::fprintf(stderr, "\n");
+        std::fflush(stderr);
+    }
     if (backing->last_view < view_infos.size() &&
         view_infos[backing->last_view] == bounded_view_info) {
         const auto view_id = backing->image_view_ids[backing->last_view];
@@ -336,6 +370,9 @@ void Image::GetBarriers(Barriers& barriers, vk::ImageLayout dst_layout, vk::Acce
     if (subres_range) {
         ClampImageSubresourceRange(*subres_range, info.resources);
     }
+    // gow3: protege backing->state e backing->subresource_states contra escrita concorrente
+    // da thread de flip (vk_presenter.cpp::Present -> Transit) e de DrawRec.
+    std::scoped_lock lock{*image_views_mutex};
     auto& last_state = backing->state;
     auto& subresource_states = backing->subresource_states;
 
@@ -369,7 +406,21 @@ void Image::GetBarriers(Barriers& barriers, vk::ImageLayout dst_layout, vk::Acce
                 // NOTE: these loops may produce a lot of small barriers.
                 // If this becomes a problem, we can optimize it by merging adjacent barriers.
                 const auto subres_idx = mip * info.resources.layers + layer;
-                ASSERT(subres_idx < subresource_states.size());
+                // gow3: bound-check real em runtime (ASSERT desabilitado em release);
+                // subresource_states pode ter sido esvaziado/resizeado por outra thread.
+                if (subres_idx >= subresource_states.size()) {
+                    static std::atomic<u32> subres_bad_count{0};
+                    if (subres_bad_count.fetch_add(1, std::memory_order_relaxed) < 16) {
+                        std::fprintf(stderr,
+                            "GOW3_SUBRES_OOR mip=%u layer=%u subres_idx=%u "
+                            "levels=%u layers=%u subres_states.size()=%zu\n",
+                            mip, layer, subres_idx,
+                            info.resources.levels, info.resources.layers,
+                            subresource_states.size());
+                        std::fflush(stderr);
+                    }
+                    continue;
+                }
                 auto& state = subresource_states[subres_idx];
 
                 constexpr auto write_flags = vk::AccessFlagBits2::eTransferWrite |

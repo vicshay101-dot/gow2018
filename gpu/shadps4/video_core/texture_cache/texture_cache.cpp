@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <xxhash.h>
@@ -1551,6 +1552,15 @@ ImageView& TextureCache::FindTexture(ImageId& image_id, const ImageDesc& desc, V
         PublishAliasWrite(image_id);
     }
 
+    // gow3: FindView used to fix the backing image's sample count before taking
+    // image_views_mutex; FindTexture now calls FindViewLocked directly, so restore it here.
+    // Must stay outside the view lock (SetBackingSamples stops a running bind helper and
+    // recreates the backing image), and only for a slot that still holds a live image.
+    if (IsUsableImage(image_id, desc.info.guest_address) && image.backing &&
+        ((image.backing->num_samples > 1) != (image.info.num_samples > 1))) {
+        runtime.SetBackingSamples(&image, image.info.num_samples);
+    }
+
     // Valide o slot sob image_views_mutex antes de FindViewLocked. DrainPendingFrees não pode
     // apagar o slot entre este check e o uso do backing/view (fecha a janela TOCTOU entre
     // IsUsableImage e Image::FindView).
@@ -1735,16 +1745,16 @@ void TextureCache::TraceImageRefresh(const Image& image, bool deferred) {
         return;
     }
     const auto& info = image.info;
-    LOG_INFO(Render_Vulkan,
-             "IMG_TRACE refresh addr=0x{:x} {} {}x{}x{} layers={} levels={} block={} tile={} "
-             "guest_size={} cpu_dirty={} gpu_dirty={} gpu_modified={} deferred={}",
-             info.guest_address, vk::to_string(info.pixel_format), info.size.width,
-             info.size.height, info.size.depth, info.resources.layers, info.resources.levels,
-             static_cast<bool>(info.props.is_block), static_cast<u32>(info.tile_mode),
-             info.guest_size,
-             True(image.flags & ImageFlagBits::CpuDirty),
-             True(image.flags & ImageFlagBits::GpuDirty),
-             True(image.flags & ImageFlagBits::GpuModified), deferred);
+    std::fprintf(stderr,
+                 "IMG_TRACE refresh addr=0x%llx %s %ux%ux%u layers=%u levels=%u block=%d "
+                 "tile=%u guest_size=%u cpu_dirty=%d gpu_dirty=%d gpu_modified=%d deferred=%d\n",
+                 static_cast<unsigned long long>(info.guest_address),
+                 vk::to_string(info.pixel_format).c_str(), info.size.width, info.size.height,
+                 info.size.depth, info.resources.layers, info.resources.levels,
+                 info.props.is_block ? 1 : 0, static_cast<u32>(info.tile_mode), info.guest_size,
+                 True(image.flags & ImageFlagBits::CpuDirty) ? 1 : 0,
+                 True(image.flags & ImageFlagBits::GpuDirty) ? 1 : 0,
+                 True(image.flags & ImageFlagBits::GpuModified) ? 1 : 0, deferred ? 1 : 0);
 }
 
 void TextureCache::RefreshImage(Image& image) {
@@ -1788,9 +1798,9 @@ void TextureCache::RefreshImage(Image& image) {
         }
         const auto& [layout_size, layout_pitch, layout_height, layout_offset] =
             image.info.mips_layout[mip];
-        LOG_INFO(Render_Vulkan,
-                 "IMG_TRACE  mip {} off={} size={} pitch={} h={} bytes={} {}", mip, layout_offset,
-                 layout_size, layout_pitch, layout_height, sent ? layout_size : 0u, outcome);
+        std::fprintf(stderr, "IMG_TRACE  mip %u off=%u size=%u pitch=%u h=%u bytes=%u %s\n", mip,
+                     layout_offset, layout_size, layout_pitch, layout_height,
+                     sent ? layout_size : 0u, outcome);
     };
 
     u64 upload_bytes = 0;
@@ -1856,7 +1866,7 @@ void TextureCache::RefreshImage(Image& image) {
 
     if (image_copies.empty()) {
         if (GOW3_IMG_TRACE && Gow3ImgTraceLine()) {
-            LOG_INFO(Render_Vulkan, "IMG_TRACE  upload skipped: every mip was unchanged");
+            std::fprintf(stderr, "IMG_TRACE  upload skipped: every mip was unchanged\n");
         }
         image.flags &= ~ImageFlagBits::Dirty;
         return;

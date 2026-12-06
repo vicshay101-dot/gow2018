@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <atomic>
+#include <cstdio>
 #include <cstdlib>
 #include <boost/container/small_vector.hpp>
 #include "gow3_toggles.h"
@@ -784,6 +786,14 @@ void Runtime::ClearImage(VideoCore::Image* dst, const VideoCore::SubresourceRang
 }
 
 void Runtime::SetBackingSamples(VideoCore::Image* image, u32 num_samples, bool copy_backing) {
+    if (!image || *reinterpret_cast<const volatile u32*>(&image->alive_magic) != VideoCore::Image::kAliveMagic) {
+        static std::atomic<u32> dead_count{0};
+        if (dead_count.fetch_add(1, std::memory_order_relaxed) < 16) {
+            std::fprintf(stderr, "GOW3_SETBACKINGSAMPLES_DEAD image=%p\n", (const void*)image);
+            std::fflush(stderr);
+        }
+        return;
+    }
     BeforeImageAccess();
     auto& backing = image->backing;
     auto& backing_images = image->backing_images;
