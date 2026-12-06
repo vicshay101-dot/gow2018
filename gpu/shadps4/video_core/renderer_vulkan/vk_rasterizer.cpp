@@ -3846,8 +3846,10 @@ void Rasterizer::DepthStencilCopy(bool is_depth, bool is_stencil) {
 
 void Rasterizer::FillBuffer(VAddr address, u32 num_bytes, u32 value, bool is_gds) {
     // Only drain the draw pipe if this will issue a Vulkan FillBuffer (GDS or
-    // GPU-modified region). Pure CPU-memory fills don't touch the command buffer.
-    if (is_gds || buffer_cache.IsRegionGpuModified(address, num_bytes)) {
+    // GPU-modified region) or clear a CMASK/HTILE metadata surface (ClearMeta races
+    // IsMetaCleared/TouchMeta on gow3:DrawRec, causing mid-frame wipes / flicker).
+    if (is_gds || texture_cache.IsMeta(address) ||
+        buffer_cache.IsRegionGpuModified(address, num_bytes)) {
         DrainDrawPipe();
     }
     ASSERT_MSG(address % 4 == 0 && num_bytes % 4 == 0,
