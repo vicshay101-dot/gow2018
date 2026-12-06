@@ -21,16 +21,26 @@ using Libraries::VideoOut::TilingMode;
 using VideoOutFormat = Libraries::VideoOut::PixelFormat;
 
 namespace {
-u64 GuestImageBytes(const Extent3D& size, u32 layers, u32 pitch, u32 num_bits,
+u64 GuestImageBytes(const Extent3D& size, u32 layers, u32 pitch, u32 num_bits, bool is_block,
                     bool preserve_tiled_pitch) {
     const u64 width = preserve_tiled_pitch ? std::max(size.width, pitch) : size.width;
+    if (is_block) {
+        // gow3: BC1-BC7 store num_bits per 4x4 texel block, not per texel. Counting texels made a
+        // real BC7 4096x4096 surface (16 MiB) look like 320 MiB, so ClampGuestImageSize shrank it
+        // to 2048x4096 with half the pitch (stair-stepped water, bright rectangle under the
+        // boat). Count blocks instead; formats that are not block-coded keep the texel estimate.
+        const u64 blocks = ((width + 3) / 4) * ((size.height + 3) / 4) * size.depth * layers;
+        const u64 bytes = blocks * std::max(num_bits, 1u) / 8;
+        return bytes + bytes / 4;
+    }
     const u64 texels = width * size.height * size.depth * layers;
     const u64 bytes = texels * std::max(num_bits, 1u) / 8;
     return bytes + bytes / 4; // rough mip-chain overhead
 }
 } // namespace
 
-void ClampGuestImageSize(Extent3D& size, u32& layers, u32& pitch, u32 num_bits, bool is_volume) {
+void ClampGuestImageSize(Extent3D& size, u32& layers, u32& pitch, u32 num_bits, bool is_volume,
+                         bool is_block) {
     static const bool preserve_tiled_pitch = [] {
         const char* env = std::getenv("GOW3_PRESERVE_TILED_PITCH");
         return !env || env[0] != '0';
@@ -44,6 +54,10 @@ void ClampGuestImageSize(Extent3D& size, u32& layers, u32& pitch, u32 num_bits, 
     const bool corrupt_pitch =
         preserve_tiled_pitch &&
         original_pitch > std::max(original.width * 2, original.width + 256u);
+    // gow3: a descriptor that already carries an impossible layer count or row pitch is garbage;
+    // keep the conservative per-texel estimate for it so it is still clamped exactly as before.
+    // Only a plausible block-coded surface gets the 4x4 block accounting above.
+    const bool count_blocks = is_block && !corrupt_layers && !corrupt_pitch;
 
     size.width = std::clamp(size.width, 1u, MaxGuestImageWidth);
     size.height = std::clamp(size.height, 1u, MaxGuestImageHeight);
@@ -59,13 +73,13 @@ void ClampGuestImageSize(Extent3D& size, u32& layers, u32& pitch, u32 num_bits, 
     }
 
     const u64 multi_layer_cap = corrupt_layers ? (16ULL << 20) : (64ULL << 20);
-    while (layers > 1 &&
-           GuestImageBytes(size, layers, pitch, num_bits, preserve_tiled_pitch) > multi_layer_cap) {
+    while (layers > 1 && GuestImageBytes(size, layers, pitch, num_bits, count_blocks,
+                                         preserve_tiled_pitch) > multi_layer_cap) {
         layers = std::max(layers / 2, 1u);
     }
 
     u32 shrinks = 0;
-    while (GuestImageBytes(size, layers, pitch, num_bits, preserve_tiled_pitch) >
+    while (GuestImageBytes(size, layers, pitch, num_bits, count_blocks, preserve_tiled_pitch) >
                MaxGuestImageBytes &&
            shrinks < 20) {
         if (preserve_tiled_pitch && layers > 32) {
@@ -215,7 +229,7 @@ ImageInfo::ImageInfo(const AmdGpu::ColorBuffer& buffer, AmdGpu::CbDbExtent hint)
     meta_info.fmask_addr = buffer.info.compression ? buffer.FmaskAddress() : 0;
 
     guest_address = buffer.Address();
-    ClampGuestImageSize(size, resources.layers, pitch, num_bits, false);
+    ClampGuestImageSize(size, resources.layers, pitch, num_bits, false, false);
     if (props.is_tiled) {
         guest_size = buffer.GetColorSliceSize() * resources.layers;
         mips_layout[0] = MipInfo(guest_size, pitch, std::min(buffer.Height(), size.height), 0);
@@ -245,7 +259,7 @@ ImageInfo::ImageInfo(const AmdGpu::DepthBuffer& buffer, u32 num_slices, VAddr ht
     pitch = buffer.Pitch();
     resources.layers = num_slices;
     meta_info.htile_addr = buffer.z_info.tile_surface_enable ? htile_address : 0;
-    ClampGuestImageSize(size, resources.layers, pitch, num_bits, false);
+    ClampGuestImageSize(size, resources.layers, pitch, num_bits, false, false);
 
     stencil_addr = write_buffer ? buffer.StencilWriteAddress() : buffer.StencilAddress();
     stencil_size = pitch * size.height * sizeof(u8);
@@ -290,7 +304,8 @@ ImageInfo::ImageInfo(const AmdGpu::Image& image, const Shader::ImageResource& de
     const bool corrupt_upper_sharp = corrupt_layers && corrupt_pitch;
 
     guest_address = image.Address();
-    ClampGuestImageSize(size, resources.layers, pitch, num_bits, props.is_volume);
+    ClampGuestImageSize(size, resources.layers, pitch, num_bits, props.is_volume,
+                        props.is_block);
     if (corrupt_upper_sharp) {
         resources.levels = 1u;
     }
