@@ -673,7 +673,10 @@ private:
     /// runs on guest threads (UnmapMemory) while the draw thread sits between the two passes of
     /// Rasterizer::BindTextures holding ids it already resolved; erasing right away (the next
     /// FindImage anywhere drains) left those ids dangling.
-    static constexpr u64 kPendingFreeDelayTicks = 2;
+    /// 0 = erase on the next drain, as before 2c753d6e. The binding_depth guard (63695677) is what
+    /// protects ids held across BindTextures' two passes; the 2-tick ripening was redundant and
+    /// the build carrying it froze at startup (android-game_71e954.log) while 65d73e24 did not.
+    static constexpr u64 kPendingFreeDelayTicks = 0;
     std::vector<PendingFreeImage> pending_free_images;
     std::atomic<bool> has_pending_frees{false};
     /// Earliest gc_tick at which some queued entry ripens (~0 when the queue is empty).
