@@ -294,11 +294,14 @@ ImageView& Image::FindView(const ImageViewInfo& view_info, bool ensure_guest_sam
         // Outside the lock: the image access hook stops a running texture bind helper.
         runtime->SetBackingSamples(this, info.num_samples);
     }
-    // gow3: insert (here) and erase (TextureCache::DrainPendingFrees) run on different threads:
-    // the draw recording thread binds textures while the GPU command thread or a guest thread
-    // presenting a flip collects images. SlotVector's chunks list, stored_bitset and free_list
-    // were corrupted by that race, and the next growth aborted inside operator new.
     std::scoped_lock lock{*image_views_mutex};
+    return FindViewLocked(bounded_view_info, out_view_id);
+}
+
+ImageView& Image::FindViewLocked(const ImageViewInfo& view_info, ImageViewId* out_view_id) {
+    // caller must hold *image_views_mutex; does not take the lock itself.
+    auto bounded_view_info = view_info;
+    ClampImageSubresourceRange(bounded_view_info.range, info.resources);
     const auto& view_infos = backing->image_view_infos;
     if (backing->last_view < view_infos.size() &&
         view_infos[backing->last_view] == bounded_view_info) {

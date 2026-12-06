@@ -873,7 +873,10 @@ void Runtime::SetBackingSamples(VideoCore::Image* image, u32 num_samples, bool c
         new_backing->state.pl_stage = dst_stage;
     }
 
-    backing = new_backing;
+    {
+        std::scoped_lock lock{*image->image_views_mutex};
+        backing = new_backing;
+    }
 }
 
 bool Runtime::IsBufferAccessed(const VideoCore::Buffer* handle, u64 offset, u64 size,

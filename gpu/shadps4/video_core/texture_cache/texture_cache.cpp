@@ -1521,6 +1521,7 @@ ImageId TextureCache::FindImageFromRange(VAddr address, size_t size, bool ensure
 
 ImageView& TextureCache::FindTexture(ImageId& image_id, const ImageDesc& desc, ViewMemo* memo,
                                      bool refresh) {
+    // Validação rápida sem lock (caminho comum não paga lock).
     if (!IsUsableImage(image_id, desc.info.guest_address)) {
         // gow3: the id was resolved earlier (BindTextures' first pass) and the image has since
         // been evicted/erased/recycled. Using it walks a destroyed or wrong BackingImage (scudo
@@ -1549,30 +1550,45 @@ ImageView& TextureCache::FindTexture(ImageId& image_id, const ImageDesc& desc, V
     if (desc.type == BindingType::Storage) {
         PublishAliasWrite(image_id);
     }
-    if (memo && !Gow3Toggle::Disabled(Gow3Toggle::TextureViewMemo)) {
-        {
-            // gow3: the memo hit must read AND return the view reference while still holding
-            // the lock. The previous version released image_views_mutex after the validity
-            // check and only then did `slot_image_views[memo_view_id]` outside any lock: if
-            // DrainPendingFrees erased that exact slot in the gap between the two, this read
-            // raced its erase (a classic check-then-use bug, distinct from the insert/erase
-            // race 4712871a/78391cb8 closed). Keep the lock held across the return instead.
-            std::scoped_lock view_lock{image_views_mutex};
-            if (memo->image_id == image_id && image.backing && memo->backing == image.backing &&
+
+    // Valide o slot sob image_views_mutex antes de FindViewLocked. DrainPendingFrees não pode
+    // apagar o slot entre este check e o uso do backing/view (fecha a janela TOCTOU entre
+    // IsUsableImage e Image::FindView).
+    std::unique_lock view_lock{image_views_mutex};
+    auto bind_view = [&](Image& img) -> ImageView& {
+        if (memo && !Gow3Toggle::Disabled(Gow3Toggle::TextureViewMemo)) {
+            if (memo->image_id == image_id && img.backing && memo->backing == img.backing &&
                 memo->view_id && slot_image_views.is_allocated(memo->view_id) &&
-                ((image.backing->num_samples > 1) == (image.info.num_samples > 1)) &&
+                ((img.backing->num_samples > 1) == (img.info.num_samples > 1)) &&
                 slot_image_views[memo->view_id].info == desc.view_info) {
                 return slot_image_views[memo->view_id];
             }
+            ImageViewId view_id{};
+            ImageView& view = img.FindViewLocked(desc.view_info, &view_id);
+            memo->image_id = image_id;
+            memo->backing = img.backing;
+            memo->view_id = view_id;
+            return view;
         }
-        ImageViewId view_id{};
-        ImageView& view = image.FindView(desc.view_info, true, &view_id);
-        memo->image_id = image_id;
-        memo->backing = image.backing;
-        memo->view_id = view_id;
-        return view;
+        return img.FindViewLocked(desc.view_info);
+    };
+    if (!IsUsableImage(image_id, desc.info.guest_address)) {
+        // Slot sumiu entre a validação acima e a aquisição do lock. Solte o lock para
+        // re-resolver (FindImage toma o cache mutex) e reentre com o novo id.
+        view_lock.unlock();
+        static std::atomic<u32> stale_warnings2{0};
+        if (stale_warnings2.fetch_add(1, std::memory_order_relaxed) < 32) {
+            LOG_WARNING(Render_Vulkan, "FindTexture: stale image id {}, re-resolving {:#x}",
+                        image_id.index, desc.info.guest_address);
+        }
+        ImageDesc fresh = desc;
+        image_id = FindImage(fresh);
+        memo = nullptr;
+        view_lock.lock();
+        Image& image2 = slot_images[image_id];
+        return bind_view(image2);
     }
-    return image.FindView(desc.view_info);
+    return bind_view(image);
 }
 
 void TextureCache::RegisterMeta(VAddr address, MetaDataInfo info) {

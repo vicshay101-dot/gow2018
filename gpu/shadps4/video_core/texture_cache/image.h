@@ -134,6 +134,11 @@ struct Image {
     ImageView& FindView(const ImageViewInfo& view_info, bool ensure_guest_samples = true,
                         ImageViewId* out_view_id = nullptr);
 
+    // gow3: corpo de FindView que deve ser chamado com *image_views_mutex já tomado; não toma
+    // o lock de novo. Usado por TextureCache::FindTexture para validar o id e usar o slot sob
+    // o mesmo lock, fechando a janela TOCTOU entre IsUsableImage e Image::FindView.
+    ImageView& FindViewLocked(const ImageViewInfo& view_info, ImageViewId* out_view_id = nullptr);
+
     using Barriers = boost::container::small_vector<vk::ImageMemoryBarrier2, 32>;
     void GetBarriers(Barriers& out_barriers, vk::ImageLayout dst_layout, vk::AccessFlags2 dst_mask,
                      vk::PipelineStageFlags2 dst_stage,
