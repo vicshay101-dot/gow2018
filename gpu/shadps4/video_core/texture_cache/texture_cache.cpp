@@ -1724,7 +1724,8 @@ void TextureCache::TraceImageRefresh(const Image& image, bool deferred) {
              "guest_size={} cpu_dirty={} gpu_dirty={} gpu_modified={} deferred={}",
              info.guest_address, vk::to_string(info.pixel_format), info.size.width,
              info.size.height, info.size.depth, info.resources.layers, info.resources.levels,
-             info.props.is_block, static_cast<u32>(info.tile_mode), info.guest_size,
+             static_cast<bool>(info.props.is_block), static_cast<u32>(info.tile_mode),
+             info.guest_size,
              True(image.flags & ImageFlagBits::CpuDirty),
              True(image.flags & ImageFlagBits::GpuDirty),
              True(image.flags & ImageFlagBits::GpuModified), deferred);

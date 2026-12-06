@@ -424,7 +424,7 @@ void ImageInfo::UpdateSize() {
                          "IMG_TRACE layout mismatch {}x{}x{} layers={} levels={} block={}: "
                          "mips_layout total={} guest_size={}",
                          size.width, size.height, size.depth, resources.layers, resources.levels,
-                         props.is_block, layout_total, guest_size);
+                         static_cast<bool>(props.is_block), layout_total, guest_size);
             }
         }
     }
