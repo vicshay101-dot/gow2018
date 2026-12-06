@@ -614,6 +614,15 @@ private:
     };
     tsl::robin_map<VAddr, AliasState> alias_states;
     std::atomic<u64> alias_generation{};
+    /// gow3: slot still holds a constructed, registered image (no uid needed).
+    [[nodiscard]] bool IsUsableImage(ImageId image_id) const {
+        if (!image_id || !slot_images.is_allocated(image_id)) {
+            return false;
+        }
+        const Image& image = slot_images[image_id];
+        return *reinterpret_cast<const volatile u32*>(&image.alive_magic) == Image::kAliveMagic &&
+               True(image.flags & ImageFlagBits::Registered);
+    }
     [[nodiscard]] bool IsLiveImage(ImageId image_id, u64 image_uid) const {
         return image_id && slot_images.is_allocated(image_id) &&
                slot_images[image_id].image_uid == image_uid;

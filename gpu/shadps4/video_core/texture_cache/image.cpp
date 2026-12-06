@@ -282,7 +282,9 @@ Image::Image(const Vulkan::Instance& instance, Vulkan::Runtime& runtime_,
                           info.resources.layers, info.resources.levels, info.num_samples);
 }
 
-Image::~Image() = default;
+Image::~Image() {
+    *reinterpret_cast<volatile u32*>(&alive_magic) = 0xDEADDEADu;
+}
 
 ImageView& Image::FindView(const ImageViewInfo& view_info, bool ensure_guest_samples,
                            ImageViewId* out_view_id) {

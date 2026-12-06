@@ -172,6 +172,11 @@ public:
     ImageId depth_id{};
     u64 depth_uid{};
     u64 image_uid{};
+    /// gow3: kAliveMagic while the object is alive; ~Image overwrites it (volatile, so the
+    /// store survives) so TextureCache::FindTexture can recognise an id whose slot was erased
+    /// and not yet recycled instead of walking a destroyed BackingImage.
+    static constexpr u32 kAliveMagic = 0xA11CE5EDu;
+    u32 alive_magic{kAliveMagic};
     /// gow3: order of the last GPU write, to sync images sharing memory (texture_cache.h).
     u64 alias_generation{};
     ImageId paired_sibling{};
