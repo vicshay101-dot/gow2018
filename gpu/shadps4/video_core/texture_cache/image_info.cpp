@@ -405,6 +405,29 @@ void ImageInfo::UpdateSize() {
         mip_info.offset = guest_size;
         guest_size += mip_info.size;
     }
+
+    if (props.is_block) {
+        // gow3: BC formats are billed per 4x4 block; if the mip layout ever stops adding up to
+        // the tracked guest size, RefreshImage would upload past (or short of) the surface and
+        // whole blocks/mips would land wrong. Diagnostic only, enabled with GOW3_IMG_TRACE=1.
+        static const bool trace = [] {
+            const char* env = std::getenv("GOW3_IMG_TRACE");
+            return env && env[0] == '1';
+        }();
+        if (trace) {
+            u64 layout_total = 0;
+            for (u32 mip = 0; mip < resources.levels; ++mip) {
+                layout_total += mips_layout[mip].size;
+            }
+            if (layout_total != guest_size) {
+                LOG_INFO(Render_Vulkan,
+                         "IMG_TRACE layout mismatch {}x{}x{} layers={} levels={} block={}: "
+                         "mips_layout total={} guest_size={}",
+                         size.width, size.height, size.depth, resources.layers, resources.levels,
+                         props.is_block, layout_total, guest_size);
+            }
+        }
+    }
 }
 
 s32 ImageInfo::MipOf(const ImageInfo& info) const {

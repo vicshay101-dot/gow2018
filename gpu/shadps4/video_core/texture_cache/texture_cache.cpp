@@ -53,6 +53,18 @@ static const bool GOW3_GC_IMAGE_BUDGET = [] {
     const char* env = std::getenv("GOW3_GC_IMAGE_BUDGET");
     return !env || env[0] != '0';
 }();
+// gow3: opt-in dump of what a large image refresh uploads (GOW3_IMG_TRACE=1), for textures whose
+// mips land wrong. One line per image plus one per mip, capped at 200 lines per run.
+static const bool GOW3_IMG_TRACE = [] {
+    const char* env = std::getenv("GOW3_IMG_TRACE");
+    return env && env[0] == '1';
+}();
+static std::atomic<u32> gow3_img_trace_lines{0};
+static constexpr u32 GOW3_IMG_TRACE_LINES = 200;
+
+static bool Gow3ImgTraceLine() {
+    return gow3_img_trace_lines.fetch_add(1, std::memory_order_relaxed) < GOW3_IMG_TRACE_LINES;
+}
 
 TextureCache::TextureCache(const Vulkan::Instance& instance_, Vulkan::Scheduler& scheduler_,
                            Vulkan::Runtime& runtime_, AmdGpu::Liverpool* liverpool_,
@@ -1702,6 +1714,22 @@ ImageView& TextureCache::FindDepthTarget(ImageId& image_id, const ImageDesc& des
     return slot_images[image_id].FindView(desc.view_info, false);
 }
 
+void TextureCache::TraceImageRefresh(const Image& image, bool deferred) {
+    if (!GOW3_IMG_TRACE || image.info.guest_size < (4ULL << 20) || !Gow3ImgTraceLine()) {
+        return;
+    }
+    const auto& info = image.info;
+    LOG_INFO(Render_Vulkan,
+             "IMG_TRACE refresh addr=0x{:x} {} {}x{}x{} layers={} levels={} block={} tile={} "
+             "guest_size={} cpu_dirty={} gpu_dirty={} gpu_modified={} deferred={}",
+             info.guest_address, vk::to_string(info.pixel_format), info.size.width,
+             info.size.height, info.size.depth, info.resources.layers, info.resources.levels,
+             info.props.is_block, static_cast<u32>(info.tile_mode), info.guest_size,
+             True(image.flags & ImageFlagBits::CpuDirty),
+             True(image.flags & ImageFlagBits::GpuDirty),
+             True(image.flags & ImageFlagBits::GpuModified), deferred);
+}
+
 void TextureCache::RefreshImage(Image& image) {
     if (False(image.flags & ImageFlagBits::Dirty) || image.info.num_samples > 1) {
         return;
@@ -1730,9 +1758,23 @@ void TextureCache::RefreshImage(Image& image) {
     const u32 num_mips = image.info.resources.levels;
     const bool is_gpu_modified = True(image.flags & ImageFlagBits::GpuModified);
     const bool is_gpu_dirty = True(image.flags & ImageFlagBits::GpuDirty);
+    if (GOW3_IMG_TRACE) {
+        TraceImageRefresh(image, false);
+    }
     if (GOW3_MIP_HASH && is_gpu_dirty) {
         std::fill(image.mip_hashes.begin(), image.mip_hashes.end(), u64{0});
     }
+
+    const auto trace_mip = [&](u32 mip, bool sent, const char* outcome) {
+        if (!GOW3_IMG_TRACE || !Gow3ImgTraceLine()) {
+            return;
+        }
+        const auto& [layout_size, layout_pitch, layout_height, layout_offset] =
+            image.info.mips_layout[mip];
+        LOG_INFO(Render_Vulkan,
+                 "IMG_TRACE  mip {} off={} size={} pitch={} h={} bytes={} {}", mip, layout_offset,
+                 layout_size, layout_pitch, layout_height, sent ? layout_size : 0u, outcome);
+    };
 
     u64 upload_bytes = 0;
     boost::container::small_vector<vk::BufferImageCopy, 14> image_copies;
@@ -1757,6 +1799,7 @@ void TextureCache::RefreshImage(Image& image) {
                 const u8* addr = std::bit_cast<u8*>(image.info.guest_address);
                 const u64 hash = XXH3_64bits(addr + mip_offset, mip_size);
                 if (image.mip_hashes[m] == hash && (is_gpu_modified || hash != 0)) {
+                    trace_mip(m, false, "skipped (mip hash unchanged)");
                     continue;
                 }
                 image.mip_hashes[m] = hash;
@@ -1768,6 +1811,7 @@ void TextureCache::RefreshImage(Image& image) {
                 const u8* addr = std::bit_cast<u8*>(image.info.guest_address);
                 const u64 hash = XXH3_64bits(addr + mip_offset, mip_size);
                 if (image.mip_hashes[m] == hash) {
+                    trace_mip(m, false, "skipped (mip hash unchanged)");
                     continue;
                 }
                 image.mip_hashes[m] = hash;
@@ -1790,9 +1834,13 @@ void TextureCache::RefreshImage(Image& image) {
             .imageOffset = {0, 0, 0},
             .imageExtent = {extent_width, extent_height, depth},
         });
+        trace_mip(m, true, "sent");
     }
 
     if (image_copies.empty()) {
+        if (GOW3_IMG_TRACE && Gow3ImgTraceLine()) {
+            LOG_INFO(Render_Vulkan, "IMG_TRACE  upload skipped: every mip was unchanged");
+        }
         image.flags &= ~ImageFlagBits::Dirty;
         return;
     }

@@ -258,6 +258,8 @@ public:
             image.last_cpu_upload_frame == current_frame;
         if (!defer_large_cpu_reupload) {
             TrackImage(image_id);
+        } else {
+            TraceImageRefresh(image, true);
         }
         TouchImage(image);
         if (!defer_large_cpu_reupload) {
@@ -290,6 +292,8 @@ public:
 
     /// Reuploads image contents.
     void RefreshImage(Image& image);
+    /// gow3: GOW3_IMG_TRACE=1 line for an image refresh (also reports the deferred reupload).
+    void TraceImageRefresh(const Image& image, bool deferred);
 
     /// Retrieves the sampler that matches the provided S# descriptor.
     /// extra_lod_bias: gow3, added to the S#'s bias (reduced scene rendering).
