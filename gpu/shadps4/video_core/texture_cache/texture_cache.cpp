@@ -2316,11 +2316,12 @@ void TextureCache::DeleteImage(ImageId image_id) {
     const u64 queued_uid = image.image_uid;
     const u64 queued_tick = scheduler.CurrentTick();
     const u64 queued_gc_tick = gc_tick;
+    const u64 queued_epoch = bind_epoch.load(std::memory_order_acquire);
     // Reclaim image and any image views it references on the GPU thread under `mutex`.
-    scheduler.DeferOperation([this, image_id, queued_uid, queued_tick, queued_gc_tick] {
+    scheduler.DeferOperation([this, image_id, queued_uid, queued_tick, queued_gc_tick, queued_epoch] {
         std::scoped_lock lk{pending_free_mutex};
         pending_free_images.push_back(
-            PendingFreeImage{image_id, queued_uid, queued_tick, queued_gc_tick});
+            PendingFreeImage{image_id, queued_uid, queued_tick, queued_gc_tick, queued_epoch});
         const u64 ripe = queued_gc_tick + kPendingFreeDelayTicks;
         if (ripe < pending_ripe_gc_tick.load(std::memory_order_relaxed)) {
             pending_ripe_gc_tick.store(ripe, std::memory_order_relaxed);
@@ -2337,12 +2338,12 @@ void TextureCache::DrainPendingFrees(bool force) {
     if (!force && gc_tick < pending_ripe_gc_tick.load(std::memory_order_relaxed)) {
         return;
     }
-    // gow3: a binding may hold ids resolved in its first pass; erasing those slots now would
-    // free memory the second pass is about to touch. Defer; has_pending_frees stays set, so the
-    // next drain after the last binding ends erases everything.
-    if (!force && binding_depth.load(std::memory_order_acquire) != 0) {
-        return;
-    }
+    // gow3: bind-epoch rule: an id resolved during a binding's first pass may still be used by
+    // its second pass. Entries queued in the current outermost bind epoch stay live while that
+    // epoch is in flight (depth != 0 && same epoch); entries from older epochs, or any entry when
+    // no bind is in flight, are safe once tick-ripe.
+    const u32 depth = binding_depth.load(std::memory_order_acquire);
+    const u64 epoch = bind_epoch.load(std::memory_order_acquire);
     std::vector<PendingFreeImage> to_free;
     {
         std::scoped_lock lk{pending_free_mutex};
@@ -2350,7 +2351,7 @@ void TextureCache::DrainPendingFrees(bool force) {
         u64 next_ripe = ~0ULL;
         for (const PendingFreeImage& pending : pending_free_images) {
             const u64 ripe = pending.queued_gc_tick + kPendingFreeDelayTicks;
-            if (force || gc_tick >= ripe) {
+            if (force || (gc_tick >= ripe && (depth == 0 || pending.queued_epoch < epoch))) {
                 to_free.push_back(pending);
             } else {
                 keep.push_back(pending);

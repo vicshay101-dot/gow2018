@@ -115,11 +115,14 @@ public:
     /// in another, with no lock in between. A free that lands in that window (GC eviction after
     /// "memory pressure: N images evicted", unmap, invalidation) used to erase the slot and
     /// release the memory under the binder's feet: the second pass then read freed Image
-    /// memory (scudo abort in Image::FindView with heap garbage in the registers). While a
-    /// binding is in flight, DrainPendingFrees defers its erasures; the next drain after the
-    /// last binding ends erases them.
+    /// memory (scudo abort in Image::FindView with heap garbage in the registers). A bind epoch
+    /// is bumped at each outermost binding entry (0->1): entries queued in the current epoch may
+    /// be held by that binding's second pass, so DrainPendingFrees erases them only from the next
+    /// epoch on (or when no binding is in flight).
     void BeginBinding() noexcept {
-        binding_depth.fetch_add(1, std::memory_order_acq_rel);
+        if (binding_depth.fetch_add(1, std::memory_order_acq_rel) == 0) {
+            bind_epoch.fetch_add(1, std::memory_order_acq_rel);
+        }
     }
     void EndBinding() noexcept {
         binding_depth.fetch_sub(1, std::memory_order_acq_rel);
@@ -677,6 +680,10 @@ private:
         /// after DrainDrawPipe(), so once it moved past this value no draw that could have
         /// resolved this id before the image was unregistered is still being recorded.
         u64 queued_gc_tick{};
+        /// gow3: bind epoch of the outermost in-flight binding when this free was queued; entries
+        /// from the current epoch may still be held by that binding's second pass, so they are
+        /// erasable only from the next epoch on.
+        u64 queued_epoch{};
     };
     /// Ticks an unregistered image stays allocated before its slot is erased. DeleteImage also
     /// runs on guest threads (UnmapMemory) while the draw thread sits between the two passes of
@@ -691,8 +698,11 @@ private:
     /// Earliest gc_tick at which some queued entry ripens (~0 when the queue is empty).
     std::atomic<u64> pending_ripe_gc_tick{~0ULL};
     /// gow3: count of bindings currently between BeginBinding/EndBinding (BindResources,
-    /// BeginRendering); nonzero blocks slot erasures in DrainPendingFrees.
+    /// BeginRendering); nonzero means a bind pass may still hold resolved ImageIds.
     std::atomic<u32> binding_depth{0};
+    /// gow3: incremented at each 0->1 transition of binding_depth (start of an outermost bind);
+    /// entries queued in the current epoch stay live until a following epoch.
+    std::atomic<u64> bind_epoch{0};
     void RegisterMeta(VAddr address, MetaDataInfo info);
     void UnregisterMeta(VAddr address, u64 owner_uid);
     tsl::robin_map<VAddr, MetaDataInfo> surface_metas;
