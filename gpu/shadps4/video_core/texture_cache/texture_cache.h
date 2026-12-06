@@ -111,6 +111,26 @@ public:
         slot_images[image_id].tick_accessed_last = scheduler.CurrentTick();
     }
 
+    /// gow3: slot still holds a constructed, registered image (no uid needed). guest_address,
+    /// when nonzero, rejects recycled slots whose image does not cover the requested address.
+    [[nodiscard]] bool IsUsableImage(ImageId image_id, VAddr guest_address = 0) const {
+        if (!image_id || !slot_images.is_allocated(image_id)) {
+            return false;
+        }
+        const Image& image = slot_images[image_id];
+        const bool alive =
+            *reinterpret_cast<const volatile u32*>(&image.alive_magic) == Image::kAliveMagic &&
+            True(image.flags & ImageFlagBits::Registered);
+        if (!alive) {
+            return false;
+        }
+        if (guest_address == 0 || image.info.guest_address == 0) {
+            return true;
+        }
+        return guest_address >= image.info.guest_address &&
+               guest_address < image.info.guest_address + image.info.guest_size;
+    }
+
     /// gow3 (#UAF): BindResources and BeginRendering resolve ImageIds in one pass and use them
     /// in another, with no lock in between. A free that lands in that window (GC eviction after
     /// "memory pressure: N images evicted", unmap, invalidation) used to erase the slot and
@@ -168,14 +188,15 @@ public:
     /// Retrieves an image view with the properties of the specified image id.
     /// `refresh` false: an image found out of date is used as is (the texture binding helper
     /// checked it beforehand; only a guest write racing with the draw can make it so).
-    [[nodiscard]] ImageView& FindTexture(ImageId image_id, const ImageDesc& desc,
+    /// May re-resolve image_id if the slot was evicted/recycled.
+    [[nodiscard]] ImageView& FindTexture(ImageId& image_id, const ImageDesc& desc,
                                          ViewMemo* memo = nullptr, bool refresh = true);
 
-    /// Retrieves the render target with specified properties
-    [[nodiscard]] ImageView& FindRenderTarget(ImageId image_id, const ImageDesc& desc);
+    /// Retrieves the render target with specified properties. May re-resolve image_id if stale.
+    [[nodiscard]] ImageView& FindRenderTarget(ImageId& image_id, const ImageDesc& desc);
 
-    /// Retrieves the depth target with specified properties
-    [[nodiscard]] ImageView& FindDepthTarget(ImageId image_id, const ImageDesc& desc);
+    /// Retrieves the depth target with specified properties. May re-resolve image_id if stale.
+    [[nodiscard]] ImageView& FindDepthTarget(ImageId& image_id, const ImageDesc& desc);
 
     [[nodiscard]] bool NeedsPairedSiblingSync(const Image& image) const {
         if (!image.paired_sibling || !IsLiveImage(image.paired_sibling, image.paired_sibling_uid)) {
@@ -617,15 +638,6 @@ private:
     };
     tsl::robin_map<VAddr, AliasState> alias_states;
     std::atomic<u64> alias_generation{};
-    /// gow3: slot still holds a constructed, registered image (no uid needed).
-    [[nodiscard]] bool IsUsableImage(ImageId image_id) const {
-        if (!image_id || !slot_images.is_allocated(image_id)) {
-            return false;
-        }
-        const Image& image = slot_images[image_id];
-        return *reinterpret_cast<const volatile u32*>(&image.alive_magic) == Image::kAliveMagic &&
-               True(image.flags & ImageFlagBits::Registered);
-    }
     [[nodiscard]] bool IsLiveImage(ImageId image_id, u64 image_uid) const {
         return image_id && slot_images.is_allocated(image_id) &&
                slot_images[image_id].image_uid == image_uid;

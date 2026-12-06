@@ -1507,12 +1507,12 @@ ImageId TextureCache::FindImageFromRange(VAddr address, size_t size, bool ensure
     return {};
 }
 
-ImageView& TextureCache::FindTexture(ImageId image_id, const ImageDesc& desc, ViewMemo* memo,
+ImageView& TextureCache::FindTexture(ImageId& image_id, const ImageDesc& desc, ViewMemo* memo,
                                      bool refresh) {
-    if (!IsUsableImage(image_id)) {
+    if (!IsUsableImage(image_id, desc.info.guest_address)) {
         // gow3: the id was resolved earlier (BindTextures' first pass) and the image has since
-        // been evicted/erased. Using it walks a destroyed BackingImage (scudo abort in
-        // Image::FindView). Resolve the descriptor again instead.
+        // been evicted/erased/recycled. Using it walks a destroyed or wrong BackingImage (scudo
+        // abort in Image::FindView / wrong texture). Resolve the descriptor again instead.
         static std::atomic<u32> stale_warnings{0};
         if (stale_warnings.fetch_add(1, std::memory_order_relaxed) < 32) {
             LOG_WARNING(Render_Vulkan, "FindTexture: stale image id {}, re-resolving {:#x}",
@@ -1591,7 +1591,16 @@ void TextureCache::UnregisterMeta(VAddr address, u64 owner_uid) {
     }
 }
 
-ImageView& TextureCache::FindRenderTarget(ImageId image_id, const ImageDesc& desc) {
+ImageView& TextureCache::FindRenderTarget(ImageId& image_id, const ImageDesc& desc) {
+    if (!IsUsableImage(image_id, desc.info.guest_address)) {
+        static std::atomic<u32> stale_warnings{0};
+        if (stale_warnings.fetch_add(1, std::memory_order_relaxed) < 32) {
+            LOG_WARNING(Render_Vulkan, "FindRenderTarget: stale image id {}, re-resolving {:#x}",
+                        image_id.index, desc.info.guest_address);
+        }
+        ImageDesc fresh = desc;
+        image_id = FindImage(fresh);
+    }
     Image& image = slot_images[image_id];
     image.flags |= ImageFlagBits::GpuModified;
     if (readback_linear_images && (!image.info.props.is_tiled || image.info.size.width <= 8)) {
@@ -1634,7 +1643,16 @@ ImageView& TextureCache::FindRenderTarget(ImageId image_id, const ImageDesc& des
     return image.FindView(desc.view_info, false);
 }
 
-ImageView& TextureCache::FindDepthTarget(ImageId image_id, const ImageDesc& desc) {
+ImageView& TextureCache::FindDepthTarget(ImageId& image_id, const ImageDesc& desc) {
+    if (!IsUsableImage(image_id, desc.info.guest_address)) {
+        static std::atomic<u32> stale_warnings{0};
+        if (stale_warnings.fetch_add(1, std::memory_order_relaxed) < 32) {
+            LOG_WARNING(Render_Vulkan, "FindDepthTarget: stale image id {}, re-resolving {:#x}",
+                        image_id.index, desc.info.guest_address);
+        }
+        ImageDesc fresh = desc;
+        image_id = FindImage(fresh);
+    }
     Image& image = slot_images[image_id];
     image.flags |= ImageFlagBits::GpuModified;
     image.usage.depth_target = 1u;

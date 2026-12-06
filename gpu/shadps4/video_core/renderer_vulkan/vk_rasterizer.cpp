@@ -596,7 +596,7 @@ void Rasterizer::EliminateFastClear() {
         return;
     }
     VideoCore::TextureCache::ImageDesc desc(col_buf, CbExtent(0));
-    const auto image_id = texture_cache.FindImage(desc);
+    auto image_id = texture_cache.FindImage(desc);
     const auto& image_view = texture_cache.FindRenderTarget(image_id, desc);
     if (!texture_cache.IsMetaCleared(col_buf.CmaskAddress(), col_buf.view.slice_start)) {
         return;
@@ -2122,6 +2122,7 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
                             image = &texture_cache.GetImage(image_id);
                         }
                         auto& image_view = texture_cache.FindTexture(image_id, desc, nullptr, true);
+                        image = &texture_cache.GetImage(image_id);
                         const auto new_layout = image->info.props.is_depth
                                                     ? vk::ImageLayout::eDepthStencilReadOnlyOptimal
                                                     : vk::ImageLayout::eShaderReadOnlyOptimal;
@@ -2252,6 +2253,7 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
                             image = &texture_cache.GetImage(image_id);
                         }
                         auto& image_view = texture_cache.FindTexture(image_id, desc, nullptr, true);
+                        image = &texture_cache.GetImage(image_id);
                         needs_barrier |= runtime.Transit(
                             image, vk::ImageLayout::eGeneral, vk::PipelineStageFlagBits2::eAllCommands,
                             vk::AccessFlagBits2::eShaderRead | vk::AccessFlagBits2::eShaderWrite,
@@ -3116,7 +3118,14 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
         if (!image_id) {
             image_infos.emplace_back(VK_NULL_HANDLE, VK_NULL_HANDLE, vk::ImageLayout::eGeneral);
         } else {
-            if (auto& old_image = texture_cache.GetImage(image_id);
+            // gow3: stale/recycled ids can survive in image_bindings across eviction; don't touch them.
+            if (!texture_cache.IsUsableImage(image_id, desc.info.guest_address)) {
+                auto& rebind_desc = image_desc_storage.emplace_back(desc);
+                desc_ptr = &rebind_desc;
+                image_id = texture_cache.FindImage(rebind_desc);
+                memo_entry = nullptr;
+                set_ok = false;
+            } else if (auto& old_image = texture_cache.GetImage(image_id);
                 old_image.binding.needs_rebind) {
                 old_image.binding = {};
                 auto& rebind_desc = image_desc_storage.emplace_back(desc);
@@ -3126,11 +3135,11 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
                 set_ok = false;
             }
 
+            auto& image_view = texture_cache.FindTexture(
+                image_id, desc, memo_entry ? &memo_entry->view_memo : nullptr, !on_helper);
             bound_images.emplace_back(image_id);
 
             auto& image = texture_cache.GetImage(image_id);
-            auto& image_view = texture_cache.FindTexture(
-                image_id, desc, memo_entry ? &memo_entry->view_memo : nullptr, !on_helper);
             const auto binding = image.binding;
 
             // gow3: a proxied scene image sampled with normalized coordinates reads the proxy:
@@ -3557,6 +3566,7 @@ RenderState Rasterizer::BeginRenderingFull(const GraphicsPipeline* pipeline) {
         texture_cache.UpdateImage(image_id);
         runtime.SetBackingSamples(image, key.color_samples[cb]);
         const auto& image_view = texture_cache.FindRenderTarget(image_id, desc);
+        image = &texture_cache.GetImage(image_id);
         const auto slice = image_view.info.range.base.layer;
         const auto mip = image_view.info.range.base.level;
 
@@ -3619,7 +3629,7 @@ RenderState Rasterizer::BeginRenderingFull(const GraphicsPipeline* pipeline) {
         state.color_attachments[cb] = {};
     }
 
-    if (auto image_id = db_desc.first; image_id) {
+    if (auto& image_id = db_desc.first; image_id) {
         auto& desc = db_desc.second;
         const auto htile_address = regs.depth_htile_data_base.GetAddress();
         const auto& image_view = texture_cache.FindDepthTarget(image_id, desc);
