@@ -1941,6 +1941,9 @@ bool Rasterizer::TexturesBindableOnHelper(const Shader::Info& stage,
 void Rasterizer::RunTextureTask(void* context) {
     auto& self = *static_cast<Rasterizer*>(context);
     auto& task = self.texture_task;
+    // gow3: keep slot erasures deferred while the helper resolves ImageIds across passes.
+    self.texture_cache.BeginBinding();
+    SCOPE_EXIT { self.texture_cache.EndBinding(); };
     for (u32 i = 0; i < task.count; ++i) {
         auto& stage = task.stages[i];
         if (!self.TexturesBindableOnHelper(*stage.info, stage.prepared)) {
